@@ -1,8 +1,12 @@
-"""Uniform random RNA. Adapted from #1004 (mrcoven94-15), width 14.
-Builds on #863 (mrcoven94-14), #798 (mrcoven94-13), #752 (mrcoven94-12), #691, #685, #673, #655,
-#645 (AlfredMelson), #638 (mrcoven94-7), #628 (mrcoven94-6), #604 (mrcoven94-5), #580 (mrcoven94-4),
-#565 (mrcoven94-3), #471 (mrcoven94-2), #333 (mrcoven94-1), #512 (147as001), #243 (dr-jun), and #139 (kernl).
+"""Two-shape width-14 {(7, 7), (8, 6)} two-ended Bellman certificate for uniform RNA. Adapted from #1084 (mrcoven94-23).
+Builds on #1004 (mrcoven94-22), #966 (mrcoven94-21), #863 (mrcoven94-14), #798 (mrcoven94-13),
+#752 (mrcoven94-12), #691, #685, #673, #655, #645 (AlfredMelson), #638 (mrcoven94-7),
+#628 (mrcoven94-6), #604 (mrcoven94-5), #580 (mrcoven94-4), #565 (mrcoven94-3),
+#471 (mrcoven94-2), #333 (mrcoven94-1), #512 (147as001), #243 (dr-jun), and #139 (kernl).
 """
+
+if not __debug__:
+    raise SystemExit(1)
 
 import gc
 import json
@@ -12,8 +16,6 @@ import sys
 import time
 from fractions import Fraction
 
-if not __debug__:
-    raise SystemExit(1)
 for _k in (
     "VECLIB_MAXIMUM_THREADS",
     "OPENBLAS_NUM_THREADS",
@@ -38,18 +40,38 @@ def log(*args):
     )
 
 
-D = np.int32(5008)
-mu = np.int32(1788)
+D = np.int32(5002)
+mu = np.int32(1787)
 K = 13
 K_GAP = 13
 R_GAP = 11
 C_MAX = 10
-LOCAL_SCHED = [(14, 16), (15, 16), (15, 16)] + [(16, 16)] * 8
-W16_PAIRS = ((13, 2), (12, 2), (11, 1), (11, 2), (10, 1), (10, 2))
+LOCAL_SCHED = [(14, 64), (15, 64), (15, 64)] + [(16, 64)] * 7
+W16_PAIRS = ((13, 2), (12, 2), (11, 2), (10, 2))
 W15_TOP_PAIRS = tuple((w, t) for w in range(5, 13) for t in (1, 2) if not (w == 12 and t == 1))
 W15_SUB_PAIRS = ((12, 2), (11, 1), (11, 2), (10, 1), (10, 2))
 W14_TOP_PAIRS = tuple((w, t) for w in range(5, 13) for t in (1, 2) if not (w in (11, 12) and t == 1))
 W14_SUB_PAIRS = ((11, 2), (10, 1), (10, 2), (9, 1), (9, 2))
+
+CERT_CFG = dict(
+    C7_req=5,
+    C6_req=5,
+    C8_req=3,
+    r_max7_req=6,
+    r_max6_req=5,
+    j_R7=(0, 1, 2, 3),
+    j_L7=(1, 2),
+    j_R6=(0, 1),
+    j_L6=(1,),
+    delL_max=3,
+    delR_max=1,
+    keep_B7=(5, 7),
+    keep_BR7=(5,),
+    keep_B6=(5, 7),
+    rc7_req=1024,
+    rc6_req=1024,
+    hoist_u75=False,
+)
 
 P = [4**i for i in range(18)]
 pair = np.zeros((4, 4), bool)
@@ -970,112 +992,6 @@ def extend_j13_vec8_gs(
 # ==================== KLEIN-4 SYMMETRY & ZERO-MMAP SINGLE-SHAPE (7, 7) ENGINE ====================
 
 
-def make_sym_helpers(A, col_chunk, cA=None, cB=None):
-    NH = P[A] // 2
-    N1 = P[A - 1]
-    FM = (P[A] - 1) // 3
-    fA1 = flip(A - 1)
-    fc = flip(dig_of(col_chunk))
-    rr, cc = np.ogrid[:col_chunk, :col_chunk]
-    tri_le = rr <= cc
-    tri_ge = rr >= cc
-    if cA is None:
-        cA = np.empty((NH, col_chunk), np.int16)
-    if cB is None:
-        cB = np.empty((NH, col_chunk), np.int16)
-    return (NH, N1, FM, fA1, fc, tri_le, tri_ge, cA, cB)
-
-
-def extract_block_zm(M, A, r0, col_chunk, helpers, out):
-    """Zero-mmap extract of full (P[A], col_chunk) slice H[:, r0:r0+col_chunk] from Klein-4 packed M."""
-    NH, N1, FM, fA1, fc, tri_le, tri_ge, cA, cB = helpers
-    y0 = r0 >> (2 * (A - 1))
-    r_odd = y0 & 1
-    if not r_odd:
-        j0 = (y0 // 2) * N1 + (r0 & (N1 - 1))
-    else:
-        rf = (r0 ^ FM) & ~(col_chunk - 1)
-        j0 = ((rf >> (2 * (A - 1))) // 2) * N1 + (rf & (N1 - 1))
-    j1 = j0 + col_chunk
-    if j0 > 0:
-        cA[:j0] = M[:j0, j0:j1]
-        cB[:j0] = M[j0 + 1 : j1 + 1, :j0].T
-    if j1 < NH:
-        cA[j1:] = M[j0:j1, j1:].T
-        cB[j1:] = M[j1 + 1 :, j0:j1]
-    blkA = M[j0:j1, j0:j1]
-    cA[j0:j1] = np.where(tri_le, blkA, blkA.T)
-    blkB = M[j0 + 1 : j1 + 1, j0:j1]
-    cB[j0:j1] = np.where(tri_ge, blkB, blkB.T)
-    if not r_odd:
-        out[0:N1] = cA[:N1]
-        out[2 * N1 : 3 * N1] = cA[N1:]
-        np.take(cB[:N1], fA1, axis=0, out=out[N1 : 2 * N1])
-        np.take(cB[N1:], fA1, axis=0, out=out[3 * N1 : 4 * N1])
-    else:
-        np.take(cB[:N1], fc, axis=1, out=out[0:N1])
-        np.take(cB[N1:], fc, axis=1, out=out[2 * N1 : 3 * N1])
-        np.take(cA[:N1], fA1, axis=0, out=cB[:N1])
-        np.take(cB[:N1], fc, axis=1, out=out[N1 : 2 * N1])
-        np.take(cA[N1:], fA1, axis=0, out=cB[N1:])
-        np.take(cB[N1:], fc, axis=1, out=out[3 * N1 : 4 * N1])
-    return out
-
-
-def extract_block_even(M, A, r0, col_chunk, helpers, out_even):
-    """Extract only even leading-base rows (NH, col_chunk) of H[:, r0:r0+col_chunk]."""
-    NH, N1, FM, fA1, fc, tri_le, tri_ge, cA, cB = helpers
-    y0 = r0 >> (2 * (A - 1))
-    if not (y0 & 1):
-        j0 = (y0 // 2) * N1 + (r0 & (N1 - 1))
-        j1 = j0 + col_chunk
-        if j0 > 0:
-            out_even[:j0] = M[:j0, j0:j1]
-        if j1 < NH:
-            out_even[j1:] = M[j0:j1, j1:].T
-        blkA = M[j0:j1, j0:j1]
-        out_even[j0:j1] = np.where(tri_le, blkA, blkA.T)
-        return out_even
-    rf = (r0 ^ FM) & ~(col_chunk - 1)
-    j0 = ((rf >> (2 * (A - 1))) // 2) * N1 + (rf & (N1 - 1))
-    j1 = j0 + col_chunk
-    if j0 > 0:
-        cB[:j0] = M[j0 + 1 : j1 + 1, :j0].T
-    if j1 < NH:
-        cB[j1:] = M[j1 + 1 :, j0:j1]
-    blkB = M[j0 + 1 : j1 + 1, j0:j1]
-    cB[j0:j1] = np.where(tri_ge, blkB, blkB.T)
-    np.take(cB, fc, axis=1, out=out_even)
-    return out_even
-
-
-def offer_block_zm(T, A, r0, col_chunk, av, helpers, tmp_av):
-    """Zero-mmap Klein-4 symmetric max-fold of (NH, col_chunk) block av into packed table T."""
-    NH, N1, FM, fA1, fc, tri_le, tri_ge, cA, cB = helpers
-    y0 = r0 >> (2 * (A - 1))
-    if not (y0 & 1):
-        j0 = (y0 // 2) * N1 + (r0 & (N1 - 1))
-        j1 = j0 + col_chunk
-        if j0 > 0:
-            np.maximum(T[:j0, j0:j1], av[:j0], out=T[:j0, j0:j1])
-        if j1 < NH:
-            np.maximum(T[j0:j1, j1:], av[j1:].T, out=T[j0:j1, j1:])
-        d = np.maximum(av[j0:j1], av[j0:j1].T)
-        blk = T[j0:j1, j0:j1]
-        T[j0:j1, j0:j1] = np.where(tri_le, np.maximum(blk, d), blk)
-    else:
-        rf = (r0 ^ FM) & ~(col_chunk - 1)
-        j0 = ((rf >> (2 * (A - 1))) // 2) * N1 + (rf & (N1 - 1))
-        j1 = j0 + col_chunk
-        np.take(av, fc, axis=1, out=tmp_av)
-        if j0 > 0:
-            np.maximum(T[j0 + 1 : j1 + 1, :j0], tmp_av[:j0].T, out=T[j0 + 1 : j1 + 1, :j0])
-        if j1 < NH:
-            np.maximum(T[j1 + 1 :, j0:j1], tmp_av[j1:], out=T[j1 + 1 :, j0:j1])
-        d = np.maximum(tmp_av[j0:j1], tmp_av[j0:j1].T)
-        blk = T[j0 + 1 : j1 + 1, j0:j1]
-        T[j0 + 1 : j1 + 1, j0:j1] = np.where(tri_ge, np.maximum(blk, d), blk)
-
 
 def lift_symH(H, A):
     NH_old = P[A] // 2
@@ -1135,6 +1051,111 @@ def lift_add_symH(H6, H13):
         del h0B, hLB, hRB, vB
     del H13_E, H13_O
     return out
+
+
+
+def make_sym_helpers(A, col_chunk, cA=None, cB=None):
+    NH = P[A] // 2
+    N1 = P[A - 1]
+    FM = (P[A] - 1) // 3
+    fA1 = flip(A - 1)
+    fc = flip(dig_of(col_chunk))
+    rr, cc = np.ogrid[:col_chunk, :col_chunk]
+    tri_le = rr <= cc
+    tri_ge = rr >= cc
+    if cA is None:
+        cA = np.empty((NH, col_chunk), np.int16)
+    if cB is None:
+        cB = np.empty((NH, col_chunk), np.int16)
+    return (NH, N1, FM, fA1, fc, tri_le, tri_ge, cA, cB)
+
+
+def extract_block_zm(M, A, r0, col_chunk, helpers, out):
+    NH, N1, FM, fA1, fc, tri_le, tri_ge, cA, cB = helpers
+    y0 = r0 >> (2 * (A - 1))
+    r_odd = y0 & 1
+    if not r_odd:
+        j0 = (y0 // 2) * N1 + (r0 & (N1 - 1))
+    else:
+        rf = (r0 ^ FM) & ~(col_chunk - 1)
+        j0 = ((rf >> (2 * (A - 1))) // 2) * N1 + (rf & (N1 - 1))
+    j1 = j0 + col_chunk
+    if j0 > 0:
+        cA[:j0] = M[:j0, j0:j1]
+        cB[:j0] = M[j0 + 1 : j1 + 1, :j0].T
+    if j1 < NH:
+        cA[j1:] = M[j0:j1, j1:].T
+        cB[j1:] = M[j1 + 1 :, j0:j1]
+    blkA = M[j0:j1, j0:j1]
+    cA[j0:j1] = np.where(tri_le, blkA, blkA.T)
+    blkB = M[j0 + 1 : j1 + 1, j0:j1]
+    cB[j0:j1] = np.where(tri_ge, blkB, blkB.T)
+    if not r_odd:
+        out[0:N1] = cA[:N1]
+        out[2 * N1 : 3 * N1] = cA[N1:]
+        np.take(cB[:N1], fA1, axis=0, out=out[N1 : 2 * N1])
+        np.take(cB[N1:], fA1, axis=0, out=out[3 * N1 : 4 * N1])
+    else:
+        np.take(cB[:N1], fc, axis=1, out=out[0:N1])
+        np.take(cB[N1:], fc, axis=1, out=out[2 * N1 : 3 * N1])
+        np.take(cA[:N1], fA1, axis=0, out=cB[:N1])
+        np.take(cB[:N1], fc, axis=1, out=out[N1 : 2 * N1])
+        np.take(cA[N1:], fA1, axis=0, out=cB[N1:])
+        np.take(cB[N1:], fc, axis=1, out=out[3 * N1 : 4 * N1])
+    return out
+
+
+def extract_block_even(M, A, r0, col_chunk, helpers, out_even):
+    NH, N1, FM, fA1, fc, tri_le, tri_ge, cA, cB = helpers
+    y0 = r0 >> (2 * (A - 1))
+    if not (y0 & 1):
+        j0 = (y0 // 2) * N1 + (r0 & (N1 - 1))
+        j1 = j0 + col_chunk
+        if j0 > 0:
+            out_even[:j0] = M[:j0, j0:j1]
+        if j1 < NH:
+            out_even[j1:] = M[j0:j1, j1:].T
+        blkA = M[j0:j1, j0:j1]
+        out_even[j0:j1] = np.where(tri_le, blkA, blkA.T)
+        return out_even
+    rf = (r0 ^ FM) & ~(col_chunk - 1)
+    j0 = ((rf >> (2 * (A - 1))) // 2) * N1 + (rf & (N1 - 1))
+    j1 = j0 + col_chunk
+    if j0 > 0:
+        cB[:j0] = M[j0 + 1 : j1 + 1, :j0].T
+    if j1 < NH:
+        cB[j1:] = M[j1 + 1 :, j0:j1]
+    blkB = M[j0 + 1 : j1 + 1, j0:j1]
+    cB[j0:j1] = np.where(tri_ge, blkB, blkB.T)
+    np.take(cB, fc, axis=1, out=out_even)
+    return out_even
+
+
+def offer_block_zm(T, A, r0, col_chunk, av, helpers, tmp_av):
+    NH, N1, FM, fA1, fc, tri_le, tri_ge, cA, cB = helpers
+    y0 = r0 >> (2 * (A - 1))
+    if not (y0 & 1):
+        j0 = (y0 // 2) * N1 + (r0 & (N1 - 1))
+        j1 = j0 + col_chunk
+        if j0 > 0:
+            np.maximum(T[:j0, j0:j1], av[:j0], out=T[:j0, j0:j1])
+        if j1 < NH:
+            np.maximum(T[j0:j1, j1:], av[j1:].T, out=T[j0:j1, j1:])
+        d = np.maximum(av[j0:j1], av[j0:j1].T)
+        blk = T[j0:j1, j0:j1]
+        T[j0:j1, j0:j1] = np.where(tri_le, np.maximum(blk, d), blk)
+    else:
+        rf = (r0 ^ FM) & ~(col_chunk - 1)
+        j0 = ((rf >> (2 * (A - 1))) // 2) * N1 + (rf & (N1 - 1))
+        j1 = j0 + col_chunk
+        np.take(av, fc, axis=1, out=tmp_av)
+        if j0 > 0:
+            np.maximum(T[j0 + 1 : j1 + 1, :j0], tmp_av[:j0].T, out=T[j0 + 1 : j1 + 1, :j0])
+        if j1 < NH:
+            np.maximum(T[j1 + 1 :, j0:j1], tmp_av[j1:], out=T[j1 + 1 :, j0:j1])
+        d = np.maximum(tmp_av[j0:j1], tmp_av[j0:j1].T)
+        blk = T[j0 + 1 : j1 + 1, j0:j1]
+        T[j0 + 1 : j1 + 1, j0:j1] = np.where(tri_ge, np.maximum(blk, d), blk)
 
 
 def expand_xor_half(uh, a, b):
@@ -1228,81 +1249,139 @@ def slice_half_rows_cols(uh, a, b, i0, row_chunk, c0, col_chunk, f_rc, f_cc):
     return uh[j0 : j0 + row_chunk, c_fl : c_fl + col_chunk][f_rc][:, f_cc]
 
 
-def refill_1shape(H, A):
-    """Zero-mmap refill of sub-tables U[u, v] from Klein-4 symmetric H of width (A, A)."""
+def _drop1_zm(arr, out, s32_buf):
+    v = arr.reshape(arr.shape[0], -1, 4)
+    s = s32_buf[: arr.shape[0] * v.shape[1]].reshape(arr.shape[0], v.shape[1])
+    s[:] = v[:, :, 0]
+    s += v[:, :, 1]
+    s += v[:, :, 2]
+    s += v[:, :, 3]
+    s >>= 2
+    out[:] = s
+    return out
+
+
+def _drop0_zm(arr, out, s32_buf):
+    v = arr.reshape(-1, 4, arr.shape[1])
+    s = s32_buf[: v.shape[0] * arr.shape[1]].reshape(v.shape[0], arr.shape[1])
+    s[:] = v[:, 0]
+    s += v[:, 1]
+    s += v[:, 2]
+    s += v[:, 3]
+    s >>= 2
+    out[:] = s
+    return out
+
+
+def refill_2shape_zm(H0, H1, A):
+    """Zero-mmap low-RAM refill of U[a, b] from Klein-4 H0=(A, A) and XOR-half H1=(A+1, A-1)."""
     U = {}
-    NA, NH, N1, N2 = P[A], P[A] // 2, P[A - 1], P[A - 2]
-
-    def drop1(arr, out=None, s32_buf=None):
-        v = arr.reshape(arr.shape[0], -1, 4)
-        s = (
-            s32_buf[: arr.shape[0] * v.shape[1]].reshape(arr.shape[0], v.shape[1])
-            if s32_buf is not None
-            else np.empty((arr.shape[0], v.shape[1]), np.int32)
-        )
-        s[:] = v[:, :, 0]
-        s += v[:, :, 1]
-        s += v[:, :, 2]
-        s += v[:, :, 3]
-        s >>= 2
-        if out is None:
-            return s.astype(np.int16)
-        out[:] = s
-        return out
-
-    def drop0(arr):
-        v = arr.reshape(-1, 4, arr.shape[1])
-        s = v[:, 0].astype(np.int32)
-        s += v[:, 1]
-        s += v[:, 2]
-        s += v[:, 3]
-        s >>= 2
-        return s.astype(np.int16)
-
+    NA = P[A]
+    NH = NA // 2
+    N1 = P[A - 1]
+    N2 = P[A - 2]
+    NH1 = P[A + 1] // 2
     col_chunk = min(N1, 256)
     helpers = make_sym_helpers(A, col_chunk)
     ev_buf = np.empty((NH, col_chunk), np.int16)
-    s32_r = np.empty(NH * (col_chunk // 4), np.int32)
+    r_step = min(NH1, 1024)
+    s32_sz = max(NH * (col_chunk // 4), (r_step // 4) * N1, r_step * N2)
+    s32_buf = np.empty(s32_sz, np.int32)
+    tmp_r = np.empty((r_step // 4, N1), np.int16)
+
+    # 1. U[A, A-1] XOR-half = max(drop_R(H0), drop_L(H1))
     u76_h = np.empty((NH, N1), np.int16)
     for r0 in range(0, NA, col_chunk):
-        extract_block_even(H, A, r0, col_chunk, helpers, ev_buf)
-        drop1(ev_buf, out=u76_h[:, r0 // 4 : (r0 + col_chunk) // 4], s32_buf=s32_r)
-    del ev_buf, helpers, s32_r
+        extract_block_even(H0, A, r0, col_chunk, helpers, ev_buf)
+        _drop1_zm(ev_buf, u76_h[:, r0 // 4 : (r0 + col_chunk) // 4], s32_buf)
+    del ev_buf, helpers
+    for r0 in range(0, NH1, r_step):
+        r1 = r0 + r_step
+        _drop0_zm(H1[r0:r1], tmp_r, s32_buf)
+        np.maximum(u76_h[r0 // 4 : r1 // 4], tmp_r, out=u76_h[r0 // 4 : r1 // 4])
     U["76_half"] = u76_h
-    u66_h = drop0(u76_h)
+
+    # 2. (A-1, A-1) Klein-4 = sym(drop_L(U[A, A-1]))
+    u66_h = drop_i16(u76_h, 0)
     U["66_k4"] = pack_k4_from_half(u66_h, A - 1)
     del u66_h
-    u75_h = drop1(u76_h)
+
+    # 3. Stream drop_R(H1) in strips -> U["75_half"], U["84_half"]
+    u75_h = drop_i16(u76_h, 1)
+    u84_h = np.empty((NH1, P[A - 3]), np.int16)
+    s85_buf = np.empty((r_step, N2), np.int16)
+    tmp75 = tmp_r.ravel()[: (r_step // 4) * N2].reshape(r_step // 4, N2)
+    for r0 in range(0, NH1, r_step):
+        r1 = r0 + r_step
+        _drop1_zm(H1[r0:r1], s85_buf, s32_buf)
+        _drop0_zm(s85_buf, tmp75, s32_buf)
+        np.maximum(u75_h[r0 // 4 : r1 // 4], tmp75, out=u75_h[r0 // 4 : r1 // 4])
+        _drop1_zm(s85_buf, u84_h[r0:r1], s32_buf)
+    del s85_buf, tmp_r
     U["75_half"] = u75_h
-    u74_h = drop1(u75_h)
+    U["84_half"] = u84_h
+
+    cur_8 = u84_h
+    for b in reversed(range(A - 3)):
+        cur_8 = drop_i16(cur_8, 1)
+        U["8_half", b] = cur_8
+
+    # 4. (A, A-3) XOR-half and (A-1, A-2) XOR-half
+    u74_h = np.maximum(drop_i16(u75_h, 1), drop_i16(u84_h, 0))
     U["74_half"] = u74_h
-    u65_h = drop0(u75_h)
+
+    u65_h = drop_i16(u75_h, 0)
     cc6 = min(N2, 256)
     h6 = make_sym_helpers(A - 1, cc6)
     ev6 = np.empty((N1 // 2, cc6), np.int16)
-    s32_6 = np.empty((N1 // 2) * (cc6 // 4), np.int32)
     tmp6 = np.empty((N1 // 2, cc6 // 4), np.int16)
     for r0 in range(0, N1, cc6):
         extract_block_even(U["66_k4"], A - 1, r0, cc6, h6, ev6)
+        _drop1_zm(ev6, tmp6, s32_buf)
         c0, c1 = r0 // 4, (r0 + cc6) // 4
-        drop1(ev6, out=tmp6, s32_buf=s32_6)
         np.maximum(u65_h[:, c0:c1], tmp6, out=u65_h[:, c0:c1])
-    del ev6, h6, s32_6, tmp6
+    del ev6, h6, tmp6, s32_buf
     U["65_half"] = u65_h
+
+    # 5. Sum = 2A - 4
     if A >= 4:
-        u73 = expand_xor_half(drop1(u74_h), A, A - 4)
+        u73_h = np.maximum(drop_i16(u74_h, 1), drop_i16(U["8_half", A - 4], 0))
+        u73 = expand_xor_half(u73_h, A, A - 4)
+        del u73_h
         U[A, A - 4] = u73
         U[A - 4, A] = np.ascontiguousarray(u73.T)
-        u64 = expand_xor_half(np.maximum(drop0(u74_h), drop1(u65_h)), A - 1, A - 3)
+        u64_h = np.maximum(drop_i16(u74_h, 0), drop_i16(u65_h, 1))
+        u64 = expand_xor_half(u64_h, A - 1, A - 3)
+        del u64_h
         U[A - 1, A - 3] = u64
         U[A - 3, A - 1] = np.ascontiguousarray(u64.T)
-        u55 = expand_xor_half(drop0(u65_h), A - 2, A - 2)
+        u55_h = drop_i16(u65_h, 0)
+        u55 = expand_xor_half(u55_h, A - 2, A - 2)
+        del u55_h
         np.maximum(u55, u55.T, out=u55)
         U[A - 2, A - 2] = u55
+    else:
+        u30 = expand_xor_half(u74_h, 3, 0)
+        U[3, 0] = u30
+        U[0, 3] = np.ascontiguousarray(u30.T)
+        u20_h = np.maximum(drop_i16(u74_h, 0), drop_i16(u65_h, 1))
+        u20 = expand_xor_half(u20_h, 2, 0)
+        del u20_h
+        U[2, 0] = u20
+        U[0, 2] = np.ascontiguousarray(u20.T)
+        u11 = expand_xor_half(drop_i16(u65_h, 0), 1, 1)
+        np.maximum(u11, u11.T, out=u11)
+        U[1, 1] = u11
+
+    # 6. Remaining m < 2A - 4
     for m in reversed(range(2 * A - 4)):
         for a in range((m + 1) // 2, min(m, A) + 1):
             b = m - a
-            v = drop_i16(U[a + 1, b], 0) if (a + 1, b) in U else None
+            v = None
+            if a == A:
+                v = expand_xor_half(drop_i16(U["8_half", b], 0), A, b)
+            elif (a + 1, b) in U:
+                v = drop_i16(U[a + 1, b], 0)
             if (a, b + 1) in U:
                 u = drop_i16(U[a, b + 1], 1)
                 v = u if v is None else np.maximum(v, u)
@@ -1316,24 +1395,25 @@ def refill_1shape(H, A):
 
 
 class GapScratch:
-    """Single staggered-pool zero-mmap scratch for outer returning gaps G[0..C] (supports r_max <= 6)."""
+    """Single staggered-pool zero-mmap scratch shared across G7 and G6 returning gaps (r_max <= 7)."""
 
-    def __init__(self, max_forget, C, r_max, col_chunk):
+    def __init__(self, specs):
+        """specs: list of (max_forget, C, r_max, col_chunk) tuples sharing one pool."""
         pad = 192
-        r_cap = min(max_forget, r_max)
-        max_z = 0
-        for c in range(1, C + 1):
-            r_c = min(max_forget - c, r_cap)
-            max_z = max(max_z, (P[c] // 2) * P[r_c] * col_chunk)
-        max_z = max(1, max_z)
+        max_z = 1
         t_sz = {}
-        for t in range(r_cap + 1):
-            mx = P[t] * col_chunk
+        for max_forget, C, r_max, col_chunk in specs:
+            r_cap = min(max_forget, r_max)
             for c in range(1, C + 1):
                 r_c = min(max_forget - c, r_cap)
-                if t <= r_c:
-                    mx = max(mx, (P[c] // 2) * P[t] * col_chunk)
-            t_sz[t] = max(1, mx)
+                max_z = max(max_z, (P[c] // 2) * P[r_c] * col_chunk)
+            for t in range(r_cap + 1):
+                mx = P[t] * col_chunk
+                for c in range(1, C + 1):
+                    r_c = min(max_forget - c, r_cap)
+                    if t <= r_c:
+                        mx = max(mx, (P[c] // 2) * P[t] * col_chunk)
+                t_sz[t] = max(t_sz.get(t, 1), mx)
         csz = max(1, max_z // 2)
         ssz = max(1, max_z // 4)
         tot = (
@@ -1358,34 +1438,47 @@ class GapScratch:
         self.lbuf = []
         for _ in range(2):
             d = {}
-            for t in range(r_cap + 1):
+            for t in sorted(t_sz):
                 sz = t_sz[t]
                 d[t] = self._pool[p : p + sz]
                 p += sz + pad
             self.lbuf.append(d)
 
 
-def build_gaps_outer(
-    u_src_fn, max_forget, C, r_max, col_chunk, mu32, D32, hmin, hmax, scratch, u_half_fn, N
+def prep_ml_bonus(r_cap, mu32, D32, N):
+    d_i, m_i = int(D32), int(mu32)
+    min_b = -m_i
+    max_b = max(0, d_i - 2 * m_i)
+    for j in range(1, min(6, r_cap + 1)):
+        bj = d_i - (j + 1) * m_i
+        if bj < min_b:
+            min_b = bj
+        if bj > max_b:
+            max_b = bj
+    ml_bonus = {}
+    for j in range(6, r_cap + 1):
+        nb32 = N[j - 1].astype(np.int32) * d_i + (d_i - (j + 1) * m_i)
+        nb_min, nb_max = int(nb32.min()), int(nb32.max())
+        assert -32768 <= nb_min <= nb_max <= 32767
+        if nb_min < min_b:
+            min_b = nb_min
+        if nb_max > max_b:
+            max_b = nb_max
+        ml_bonus[j] = nb32.astype(np.int16)
+    return ml_bonus, min_b, max_b
+
+
+def build_gaps_outer_zm(
+    u_src_fn, max_forget, C, r_max, col_chunk, mu32, D32, hmin, hmax, scratch, u_half_fn, ml_bonus, min_b, max_b
 ):
-    """Exact int16 XOR-half returning gaps G[0..C] with Outer ML1 internal hairpin N[5] at j == 6."""
+    """Exact int16 XOR-half returning gaps G[0..C] with Outer ML1 N[j-1] for j >= 6 (r_max <= 7)."""
     if C == 0:
         return {0: u_src_fn(0).copy()}
     d_i, m_i = int(D32), int(mu32)
     neg_mu16 = np.int16(-m_i)
     r_cap = min(max_forget, r_max)
-    assert r_cap <= 6
-    min_b = min(-m_i, d_i - (min(r_cap, 5) + 1) * m_i)
-    max_b = max(0, d_i - 2 * m_i)
     assert -32768 <= hmin + min_b
     assert hmax + C * max_b <= 32767
-    n_bon6 = None
-    if r_cap >= 6:
-        nb6_32 = N[5].astype(np.int32) * d_i + (d_i - 7 * m_i)
-        n_bon6_min, n_bon6_max = int(nb6_32.min()), int(nb6_32.max())
-        assert -32768 <= n_bon6_min <= n_bon6_max <= 32767
-        assert -32768 <= hmin + n_bon6_min and hmax + C * max_b + n_bon6_max <= 32767
-        n_bon6 = nb6_32.astype(np.int16)
 
     G = {0: u_src_fn(0).copy()}
     r_init = min(max_forget - 1, r_cap)
@@ -1427,10 +1520,10 @@ def build_gaps_outer(
                     np.add(src_l, np.int16(d_i - (j + 1) * m_i), out=cb)
                     cb3 = cb[None, :, :]
                 else:
-                    cb3 = scratch.cand[: P[5] * P[r_c - 6] * col_chunk].reshape(
-                        P[5], P[r_c - 6], col_chunk
+                    cb3 = scratch.cand[: P[j - 1] * P[r_c - j] * col_chunk].reshape(
+                        P[j - 1], P[r_c - j], col_chunk
                     )
-                    np.add(src_l[None, :, :], n_bon6[:, None, None], out=cb3)
+                    np.add(src_l[None, :, :], ml_bonus[j][:, None, None], out=cb3)
                 for op, cl in EVEN_PAIRS:
                     np.maximum(view[op // 2, :, cl], cb3, out=view[op // 2, :, cl])
         else:
@@ -1442,10 +1535,10 @@ def build_gaps_outer(
                     np.add(src_l, np.int16(d_i - (j + 1) * m_i), out=cb)
                     cb4 = cb[:, None, :, :]
                 else:
-                    cb4 = scratch.cand[: pc1_h * P[5] * P[r_c - 6] * col_chunk].reshape(
-                        pc1_h, P[5], P[r_c - 6], col_chunk
+                    cb4 = scratch.cand[: pc1_h * P[j - 1] * P[r_c - j] * col_chunk].reshape(
+                        pc1_h, P[j - 1], P[r_c - j], col_chunk
                     )
-                    np.add(src_l[:, None, :, :], n_bon6[None, :, None, None], out=cb4)
+                    np.add(src_l[:, None, :, :], ml_bonus[j][None, :, None, None], out=cb4)
                 for op, cl in PAIRS:
                     np.maximum(view[:, op, :, cl], cb4, out=view[:, op, :, cl])
 
@@ -1471,55 +1564,1223 @@ def build_gaps_outer(
     return G
 
 
-def sweep_1shape(
-    H,
+def build_G8_zm(H1, U, A, mu32, D32, N, hmin, hmax, C8_req=4, r7_chunk=256):
+    """Zero-mmap R-acting returning gaps G8[0..C8] for decision (A+1, A) with Outer ML1."""
+    NH1 = P[A + 1] // 2
+    max_forget = A - 1
+    C8 = min(C8_req, A - 3, max_forget)
+    d_i, m_i = int(D32), int(mu32)
+    neg_mu16 = np.int16(-m_i)
+    n5_b32 = N[5].astype(np.int32) * d_i + d_i - 7 * m_i
+    n5_min, n5_max = int(n5_b32.min()), int(n5_b32.max())
+    assert -32768 <= n5_min <= n5_max <= 32767
+    n5_bonus = n5_b32.astype(np.int16)
+    del n5_b32
+
+    min_b = min(-m_i, d_i - (max_forget + 1) * m_i, n5_min if max_forget >= 6 else 0)
+    max_b = max(0, d_i - 2 * m_i, n5_max if max_forget >= 6 else 0)
+    assert -32768 <= hmin + min_b
+    assert hmax + C8 * max_b <= 32767
+
+    G8 = {0: (U["84_half"].T if A == 3 else U["8_half", 0].T).copy()}
+    g8_is_T = {}
+    for c in range(1, C8 + 1):
+        is_T = P[A - c] < r7_chunk
+        g8_is_T[c] = is_T
+        G8[c] = np.empty((NH1, P[c]) if is_T else (P[c], NH1), np.int16)
+
+    if C8 >= 1:
+        lchunk = min(NH1, 256)
+        max_z = P[max_forget] * lchunk
+        pad = 192
+        # Tight t_sz: at step c (1..C8), layer t <= max_forget - c has P[c]*P[t]*lchunk <= P[max_forget]*lchunk
+        t_sz = {}
+        for t in range(max_forget):
+            mx = P[t] * lchunk
+            for c in range(1, C8 + 1):
+                if t <= max_forget - c:
+                    mx = max(mx, P[c] * P[t] * lchunk)
+            t_sz[t] = mx
+        csz = max_z // 4
+        ssz = max_z // 4
+        u85_sz = P[A - 2] * lchunk
+        tot = 2 * (max_z + pad) + (csz + pad) + (2 * ssz + pad) + (u85_sz + pad) + 2 * sum(v + pad for v in t_sz.values()) + 512
+        pool = np.empty(tot, np.int16)
+        p = 0
+        z_banks = (pool[p : p + max_z], pool[p + max_z + pad : p + 2 * max_z + pad])
+        p += 2 * (max_z + pad)
+        cand_buf = pool[p : p + csz]
+        p += csz + pad
+        if p & 1:
+            p += 1
+        s32_buf = pool[p : p + 2 * ssz].view(np.int32)
+        p += 2 * ssz + pad
+        u85_s = pool[p : p + u85_sz].reshape(lchunk, P[A - 2])
+        p += u85_sz + pad
+        lbuf = []
+        for _ in range(2):
+            d = {}
+            for t in range(max_forget):
+                sz = t_sz[t]
+                d[t] = pool[p : p + sz]
+                p += sz + pad
+            lbuf.append(d)
+
+        for l0 in range(0, NH1, lchunk):
+            l1 = l0 + lchunk
+            _drop1_zm(H1[l0:l1], u85_s, s32_buf)
+            u85_strip = u85_s.T
+
+            def u_src_8(ct):
+                if ct == A - 1:
+                    return H1[l0:l1].T
+                if ct == A - 2:
+                    return u85_strip
+                if ct == A - 3:
+                    return U["84_half"][l0:l1].T
+                return U["8_half", ct][l0:l1].T
+
+            layers = {}
+            for t in range(max_forget):
+                sz = P[t] * lchunk
+                dst = lbuf[0][t][:sz].reshape(1, P[t], lchunk)
+                np.copyto(dst, u_src_8(t).reshape(1, P[t], lchunk))
+                layers[t] = dst
+
+            for c in range(1, C8 + 1):
+                r_c = max_forget - c
+                pc, pc1, pt = P[c], P[c - 1], P[r_c]
+                z = z_banks[c & 1][: pc * pt * lchunk].reshape(pc, pt, lchunk)
+                src_rc = layers[r_c]
+                cb0 = cand_buf[: src_rc.size].reshape(src_rc.shape)
+                np.add(src_rc, neg_mu16, out=cb0)
+                z.reshape(pc1, 4, pt, lchunk)[:] = cb0[:, None, :, :]
+                np.maximum(z, u_src_8(c + r_c).reshape(pc, pt, lchunk), out=z)
+                for j in range(1, r_c + 1):
+                    src_l = layers[r_c - j]
+                    view = z.reshape(pc1, 4, P[j - 1], 4, P[r_c - j], lchunk)
+                    if j < 6:
+                        cb = cand_buf[: src_l.size].reshape(src_l.shape)
+                        np.add(src_l, np.int16(d_i - (j + 1) * m_i), out=cb)
+                        cb4 = cb[:, None, :, :]
+                    else:
+                        cb4 = cand_buf[: pc1 * P[5] * P[r_c - 6] * lchunk].reshape(pc1, P[5], P[r_c - 6], lchunk)
+                        np.add(src_l[:, None, :, :], n5_bonus[None, :, None, None], out=cb4)
+                    for op, cl in PAIRS:
+                        np.maximum(view[:, op, :, cl], cb4, out=view[:, op, :, cl])
+                cur = z
+                bank_out = lbuf[c & 1]
+                nl = {r_c: z} if c < C8 else None
+                for t in reversed(range(r_c)):
+                    n_el = pc * P[t] * lchunk
+                    zv = cur.reshape(pc, P[t], 4, lchunk)
+                    s32 = s32_buf[:n_el].reshape(pc, P[t], lchunk)
+                    s32[:] = zv[:, :, 0]
+                    s32 += zv[:, :, 1]
+                    s32 += zv[:, :, 2]
+                    s32 += zv[:, :, 3]
+                    s32 >>= 2
+                    dst_t = bank_out[t][:n_el].reshape(pc, P[t], lchunk)
+                    dst_t[:] = s32
+                    cur = dst_t
+                    if nl is not None:
+                        nl[t] = cur
+                if g8_is_T[c]:
+                    G8[c][l0:l1, :] = cur[:, 0, :].T
+                else:
+                    G8[c][:, l0:l1] = cur[:, 0, :]
+                layers = nl
+        del pool
+    return G8, C8, g8_is_T
+
+
+def sweep_2shape_zm(
+    H0,
+    H1,
     A,
     mu32,
     D32,
     N,
     J,
-    C_req=5,
-    r_max=6,
-    j_R=(0, 1, 2, 3, 5),
-    j_L=(1, 2, 3, 5, 6),
-    delL_max=8,
-    keep_B=(5, 7),
-    col_chunk=256,
-    row_chunk=4096,
-    grow=False,
+    C7_req=5,
+    C6_req=6,
+    C8_req=4,
+    r_max7_req=6,
+    r_max6_req=7,
+    j_R7=(0, 1, 2, 3),
+    j_L7=(1, 2, 3),
+    j_R6=(0, 1, 2, 3),
+    j_L6=(1, 2, 3),
+    delL_max=4,
+    delR_max=3,
+    keep_B7=(5, 7),
+    keep_BR7=(),
+    keep_B6=(5, 7, 8),
+    rc7_req=1024,
+    rc6_req=1024,
+    verify=False,
+    return_T1=False,
     T0_buf=None,
+    h1_relax_shift=0,
+    h1_neg_shift=-1,
+    h1_pos_shift=-1,
+    sor_num=0,
+    sor_shift=0,
+    neg_mult=0,
+    hoist_u75=False,
+    grow=False,
 ):
-    """Exact int16 single-shape (A, A) Bellman operator with Outer ML1 N[5], Outer Hairpins HP[5,6], and delL."""
+    """Zero-mmap two-shape width-2A {(A, A), (A+1, A-1)} Bellman operator."""
+    d_i, m_i = int(D32), int(mu32)
+    NA = P[A]
+    NH = NA // 2
+    N1 = P[A - 1]
+    N2 = P[A - 2]
+    NH1 = P[A + 1] // 2
+    assert H0.dtype == np.int16 and H0.shape == (NH + 1, NH)
+    assert H1.dtype == np.int16 and H1.shape == (NH1, N1)
+    hmin = min(int(H0.min()), int(H1.min()))
+    hmax = max(int(H0.max()), int(H1.max()))
+    j_R7_a = tuple(j for j in j_R7 if 0 <= j < A)
+    j_L7_a = tuple(j for j in j_L7 if 1 <= j < A)
+    j_R6_a = tuple(j for j in j_R6 if 0 <= j < A - 1)
+    j_L6_a = tuple(j for j in j_L6 if 1 <= j < A + 1)
+    all_j_small = [j for j in set(j_R7_a) | set(j_L7_a) | set(j_R6_a) | set(j_L6_a) if j < 5]
+    max_js = max(all_j_small) if all_j_small else 0
+    assert -26000 <= hmin <= hmax <= 22000
+    assert -32768 <= hmin - m_i
+    assert -32768 <= hmin + d_i - (max_js + 2) * m_i
+    assert hmax + d_i - 2 * m_i <= 32767
+
+    if verify:
+        H0.flags.writeable = False
+        H1.flags.writeable = False
+
+    r6_chunk = min(N2, 64)
+    r7_chunk = 4 * r6_chunk
+    U = refill_2shape_zm(H0, H1, A)
+    G8, C8, g8_is_T = build_G8_zm(H1, U, A, mu32, D32, N, hmin, hmax, C8_req=C8_req, r7_chunk=r7_chunk)
+
+    # Prune U entries not referenced after refill and build_G8
+    j_R7_max = max(j_R7_a) if j_R7_a else 0
+    j_L7_max = max(j_L7_a) if j_L7_a else 0
+    j_R6_max = max(j_R6_a) if j_R6_a else 0
+    j_L6_max = max(j_L6_a) if j_L6_a else 0
+    keep_8_b = set(A - 2 - j for j in j_R6_a if j >= 2) | set(A - k for k in keep_BR7 if k <= A)
+    keep_7_b = set(A - 1 - j for j in j_R7_a if j >= 3)
+    keep_L7_a = set(A - j for j in j_L7_a if j >= 3)
+    keep_L6_a = set(A + 1 - j for j in j_L6_a if j >= 3)
+    if A >= 7:
+        for ku in list(U.keys()):
+            if isinstance(ku, tuple) and isinstance(ku[0], int):
+                ua, ub = ku
+                keep = (
+                    (ua == A and ub in keep_7_b)
+                    or (ub == A and ua <= A - 4)
+                    or (ub == A - 1 and (ua <= A - 3 or ua in keep_L7_a))
+                    or (ub == A - 2 and ua in keep_L6_a)
+                )
+                if not keep:
+                    del U[ku]
+            elif isinstance(ku, tuple) and ku[0] == "8_half":
+                if ku[1] not in keep_8_b:
+                    del U[ku]
+
+    def _u_minmax(ua, ub):
+        if ua == A + 1:
+            arr = U["84_half"] if ub == A - 3 else U["8_half", ub]
+        elif ua == A and ub == A - 1:
+            arr = U["76_half"]
+        elif ua == A and ub == A - 2:
+            arr = U["75_half"]
+        elif ua == A and ub == A - 3:
+            arr = U["74_half"]
+        elif ua == A - 1 and ub == A - 1:
+            arr = U["66_k4"]
+        elif ua == A - 1 and ub == A - 2:
+            arr = U["65_half"]
+        else:
+            arr = U[ua, ub]
+        return int(arr.min()), int(arr.max())
+
+    B = {}
+    all_B = (set(keep_B7) & set(range(5, A + 1))) | (set(keep_BR7) & set(range(5, A + 1))) | (set(keep_B6) & set(range(5, A + 2)))
+    for k in sorted(all_B):
+        b32 = N[k].astype(np.int32) * d_i - k * m_i
+        bmn, bmx = int(b32.min()), int(b32.max())
+        assert -32768 <= bmn <= bmx <= 32767
+        if k in keep_B7 and k <= A:
+            umn, umx = _u_minmax(A + 1 - k, A)
+            assert -32768 <= umn + bmn and umx + bmx <= 32767
+        if k in keep_BR7 and k <= A:
+            umn, umx = _u_minmax(A + 1, A - k)
+            assert -32768 <= umn + bmn and umx + bmx <= 32767
+        if k in keep_B6 and k <= A + 1:
+            umn, umx = _u_minmax(A + 2 - k, A - 1)
+            assert -32768 <= umn + bmn and umx + bmx <= 32767
+        B[k] = b32.astype(np.int16)
+        del b32
+
+    HP = {}
+    for j in sorted(set(j_R7_a) | set(j_L7_a) | set(j_R6_a) | set(j_L6_a)):
+        if j >= 5:
+            hp32 = N[j].astype(np.int32) * d_i + d_i - (j + 2) * m_i
+            hpmn, hpmx = int(hp32.min()), int(hp32.max())
+            assert -32768 <= hpmn <= hpmx <= 32767
+            if j in j_R7_a:
+                umn, umx = _u_minmax(A, A - 1 - j)
+                assert -32768 <= umn + hpmn and umx + hpmx <= 32767
+            if j in j_L7_a:
+                umn, umx = _u_minmax(A - j, A - 1)
+                assert -32768 <= umn + hpmn and umx + hpmx <= 32767
+            if j in j_R6_a:
+                umn, umx = _u_minmax(A + 1, A - 2 - j)
+                assert -32768 <= umn + hpmn and umx + hpmx <= 32767
+            if j in j_L6_a:
+                umn, umx = _u_minmax(A + 1 - j, A - 2)
+                assert -32768 <= umn + hpmn and umx + hpmx <= 32767
+            HP[j] = hp32.astype(np.int16)
+            del hp32
+
+    C7 = min(C7_req, A - 2)
+    C6 = min(C6_req, A - 1)
+    r_max7 = min(A - 1, r_max7_req)
+    r_max6 = min(A, r_max6_req)
+
+    for c in range(C8 + 1):
+        jc = J[A - c]
+        assert -32768 <= int(G8[c].min()) + int(jc.min()) <= int(G8[c].max()) + int(jc.max()) <= 32767
+    jmin_7 = [int(J[A + 1 - c].min()) for c in range(C7 + 1)]
+    jmax_7 = [int(J[A + 1 - c].max()) for c in range(C7 + 1)]
+    jmin_6 = [int(J[A + 2 - c].min()) for c in range(C6 + 1)]
+    jmax_6 = [int(J[A + 2 - c].max()) for c in range(C6 + 1)]
+
+    ml_bon7, min_b7, max_b7 = prep_ml_bonus(r_max7, mu32, D32, N)
+    ml_bon6, min_b6, max_b6 = prep_ml_bonus(r_max6, mu32, D32, N)
+
+    if grow:
+        H76_out = np.empty((NH1, NA), np.int16)
+        H85_out = np.empty((2 * P[A + 1], N1), np.int16)
+        T0 = None
+        T1_out = None
+    else:
+        H76_out = None
+        H85_out = None
+        if T0_buf is not None:
+            T0 = T0_buf
+            T0.fill(np.int16(-32768))
+        else:
+            T0 = np.full_like(H0, np.int16(-32768))
+        T1_out = np.empty_like(H1) if return_T1 else None
+
+    rc7 = min(N1, rc7_req)
+    rc6 = min(N1, rc6_req)
+    assert N2 >= r6_chunk
+
+    # Staggered single pool for main sweep scratch
+    pad = 192
+    sz_H0 = NA * r7_chunk
+    sz_B = max(NH * r7_chunk, NH1 * r6_chunk)
+    sz_H1c = NH1 * r6_chunk
+    sz_U66 = N1 * r6_chunk
+    sz_t7 = rc7 * r7_chunk
+    sz_s32_7L = (rc7 // 4) * r7_chunk
+    sz_s32_7R = rc7 * r6_chunk
+    sz_t6 = rc6 * r6_chunk
+    sz_s32_6L = (rc6 // 4) * r6_chunk
+    sz_d86 = min(NH1, 4096) * r6_chunk
+    tot = (
+        (sz_H0 + pad)
+        + (sz_B + pad)
+        + 4 * (sz_H1c + pad)
+        + (sz_U66 + pad)
+        + 2 * (sz_t7 + pad)
+        + 2 * (sz_t6 + pad)
+        + 2 * (sz_s32_7L + pad)
+        + 2 * (sz_s32_7R + pad)
+        + 2 * (sz_s32_6L + pad)
+        + 2 * (sz_d86 + pad)
+        + 512
+    )
+    pool = np.empty(tot, np.int16)
+    p = 0
+    H0_blk = pool[p : p + sz_H0].reshape(NA, r7_chunk); p += sz_H0 + pad
+    scratch_B = pool[p : p + sz_B]; p += sz_B + pad
+    av7_buf = scratch_B[: NH * r7_chunk].reshape(NH, r7_chunk)
+    H1_fl_neg_buf = scratch_B[: NH1 * r6_chunk].reshape(NH1, r6_chunk)
+    H1_col_buf = pool[p : p + sz_H1c].reshape(NH1, r6_chunk); p += sz_H1c + pad
+    H1_col_neg = H1_col_buf
+    T86_col = pool[p : p + sz_H1c].reshape(NH1, r6_chunk); p += sz_H1c + pad
+    u85_col_buf = pool[p : p + sz_H1c].reshape(NH1, r6_chunk); p += sz_H1c + pad
+    u85_fl_buf = pool[p : p + sz_H1c].reshape(NH1, r6_chunk); p += sz_H1c + pad
+    U66_blk = pool[p : p + sz_U66].reshape(N1, r6_chunk); p += sz_U66 + pad
+    t7_buf = pool[p : p + sz_t7].reshape(rc7, r7_chunk); p += sz_t7 + pad
+    tmp7_buf = pool[p : p + sz_t7].reshape(rc7, r7_chunk); p += sz_t7 + pad
+    t6_buf = pool[p : p + sz_t6].reshape(rc6, r6_chunk); p += sz_t6 + pad
+    tmp6_buf = pool[p : p + sz_t6].reshape(rc6, r6_chunk); p += sz_t6 + pad
+    if p & 1:
+        p += 1
+    s32_7L = pool[p : p + 2 * sz_s32_7L].view(np.int32).reshape(rc7 // 4, r7_chunk); p += 2 * sz_s32_7L + pad
+    if p & 1:
+        p += 1
+    s32_7R = pool[p : p + 2 * sz_s32_7R].view(np.int32).reshape(rc7, r6_chunk); p += 2 * sz_s32_7R + pad
+    if p & 1:
+        p += 1
+    s32_6L = pool[p : p + 2 * sz_s32_6L].view(np.int32).reshape(rc6 // 4, r6_chunk); p += 2 * sz_s32_6L + pad
+    if p & 1:
+        p += 1
+    d86_s32 = pool[p : p + 2 * sz_d86].view(np.int32).reshape(min(NH1, 4096), r6_chunk); p += 2 * sz_d86 + pad
+
+    # Alias helpers7.cA/cB onto av7_buf/T86_col, and tmp_av onto T86_col? No! T86_col holds R-read during offer_block_zm!
+    # Wait: offer_block_zm uses tmp_av ONLY when y0 is odd! At line 1779, T86_col ALREADY holds Phase A's R-read average!
+    # So tmp_av MUST NOT alias T86_col — alias tmp_av onto H0_blk[:NH] (which is completely done after Phase A)!
+    helpers7 = make_sym_helpers(A, r7_chunk, cA=av7_buf, cB=T86_col.reshape(NH, r7_chunk))
+    tmp_av7 = H0_blk[:NH]
+    helpers6 = make_sym_helpers(A - 1, r6_chunk)
+    gap_sc = GapScratch([(A, C7, r_max7, r7_chunk), (A + 1, C6, r_max6, r6_chunk)])
+    gap_sc7 = gap_sc
+    gap_sc6 = gap_sc
+
+    neg_mu = np.int16(-m_i)
+    bonus0 = np.int16(d_i - 2 * m_i)
+    bonus1 = np.int16(d_i - 3 * m_i)
+    bonus2 = np.int16(d_i - 4 * m_i)
+    bonus3 = np.int16(d_i - 5 * m_i)
+    f_rc6 = flip(dig_of(rc6))
+    f_r6c = flip(dig_of(r6_chunk))
+    f_rc7 = flip(dig_of(rc7))
+    f_r7c = flip(dig_of(r7_chunk))
+    f_A2 = flip(A - 2)
+    f_A3 = flip(A - 3)
+    f_A4 = flip(A - 4) if A >= 4 else None
+    fm6 = (N1 - 1) // 3
+    fm5 = (N2 - 1) // 3
+    fm4 = (P[A - 3] - 1) // 3 if A >= 4 else 0
+
+    # Sweep-level hoisted tables (RAM-slimmed: -24 MiB vs pre-expanding u74/u84/u83!)
+    has_j0_7 = 0 in j_R7_a
+    has_j1_7 = 1 in j_R7_a
+    u74_j2 = None
+    u73_j3 = (
+        (U[A, A - 4] + bonus3)
+        if (3 in j_R7_a and A >= 4 and P[A - 4] < r7_chunk)
+        else None
+    )
+    can_hoist_j1_7 = hoist_u75 and has_j1_7 and (N2 >= r7_chunk)
+    jR7_loop = [
+        j for j in j_R7_a
+        if not (
+            (j == 0 and has_j0_7 and N1 >= r7_chunk)
+            or (j == 1 and can_hoist_j1_7)
+            or (j == 2 and u74_j2 is not None)
+            or (j == 3 and u73_j3 is not None)
+        )
+    ]
+
+    has_j0_6 = 0 in j_R6_a
+    has_j1_6 = 1 in j_R6_a
+    u84_col_buf = None
+    u84_fl_buf = None
+    u83_ev = None
+    u83_fl = None
+    u82_j3 = (
+        (expand_xor_half(U["8_half", A - 5], A + 1, A - 5) + bonus3)
+        if (3 in j_R6_a and A >= 5 and P[A - 5] < r6_chunk)
+        else None
+    )
+    u80_j5 = (
+        expand_xor_half(U["8_half", 0], A + 1, 0)[:, 0]
+        if (5 in j_R6_a and A == 7)
+        else None
+    )
+    H1_delR0_neg = None
+    jR6_loop = [
+        j for j in j_R6_a
+        if not (
+            (j == 0 and has_j0_6)
+            or (j == 1 and u84_col_buf is not None)
+            or (j == 2 and u83_ev is not None)
+            or (j == 3 and u82_j3 is not None)
+            or (j == 5 and u80_j5 is not None)
+        )
+    ]
+
+    # Check which u_src7 / u_half7 slices G7 actually needs
+    r_init7 = min(A - 1, r_max7)
+    ct7_set = set(range(r_init7 + 1))
+    ct7_hset = {c + min(A - c, r_max7) for c in range(1, C7 + 1)}
+    need_u67_f = (A - 1) in ct7_set
+    need_u67_h = ((A - 1) in ct7_hset) and not need_u67_f
+    need_u57_f = (A - 2) in ct7_set
+    need_u57_h = ((A - 2) in ct7_hset) and not need_u57_f
+    need_u47_f = (A - 3) in ct7_set
+    need_u47_h = ((A - 3) in ct7_hset) and not need_u47_f
+
+    min1 = 100000
+    sum1 = 0
+    n_delL7 = min(A + 1, delL_max)
+    n_delL6 = min(A + 2, delL_max)
+    n_delR = min(A, delR_max)
+    u85_strip = min(NH1, 4096)
+    u85_s32 = d86_s32[:u85_strip]
+    d86_step = min(NH1, 4096)
+    keep_B7_a = tuple(k for k in keep_B7 if 5 <= k <= A)
+    keep_BR7_a = tuple(k for k in keep_BR7 if 5 <= k <= A)
+    keep_B6_a = tuple(k for k in keep_B6 if 5 <= k <= A + 1)
+
+    yjs_by_x = {x: tuple(int(z) for z in np.nonzero(pair[x])[0]) for x in (0, 2)}
+    ljs_by_y = {y: tuple(int(z) for z in np.nonzero(pair[y])[0]) for y in range(4)}
+
+    for r1_6_off in range(0, N2, r6_chunk):
+        r1_7_off = 4 * r1_6_off
+        c_fl5 = (r1_6_off ^ fm5) & ~(r6_chunk - 1)
+        if H1_delR0_neg is not None:
+            np.add(H1[:, r1_7_off : r1_7_off + r7_chunk], neg_mu, out=H1_delR0_neg)
+
+        # Compute U[A+1, A-2] + bonus0 once per r1_6_off (shared across y0=0,2,1,3)
+        if has_j0_6:
+            for s0 in range(0, NH1, u85_strip):
+                s1 = s0 + u85_strip
+                _drop1_zm(H1[s0:s1, 4 * r1_6_off : 4 * (r1_6_off + r6_chunk)], u85_col_buf[s0:s1], u85_s32.ravel())
+                u85_col_buf[s0:s1] += bonus0
+                _drop1_zm(H1[s0:s1, 4 * c_fl5 : 4 * (c_fl5 + r6_chunk)], tmp6_buf[:u85_strip] if u85_strip <= rc6 else u85_fl_buf[s0:s1], u85_s32.ravel())
+                if u85_strip <= rc6:
+                    np.take(tmp6_buf[:u85_strip], f_r6c, axis=1, out=u85_fl_buf[s0:s1])
+                else:
+                    u85_fl_buf[s0:s1] = u85_fl_buf[s0:s1][:, f_r6c]
+                u85_fl_buf[s0:s1] += bonus0
+
+        # Hoist Phase B j=1 (u84_col/fl + bonus1) once per r1_6_off (only when yj1_6 in (1, 3)!)
+        yj1_6 = (r1_6_off >> (2 * (A - 3))) & 3 if u84_col_buf is not None else -1
+        if yj1_6 in (1, 3):
+            off4 = r1_6_off & (P[A - 3] - 1)
+            c_fl4 = (off4 ^ fm4) & ~(r6_chunk - 1)
+            np.add(U["84_half"][:, off4 : off4 + r6_chunk], bonus1, out=u84_col_buf)
+            np.take(U["84_half"][:, c_fl4 : c_fl4 + r6_chunk], f_r6c, axis=1, out=u84_fl_buf)
+            u84_fl_buf += bonus1
+
+        # Hoist Phase A j=0 (u76_r1) and optionally j=1 (u75_r1) once per r1_6_off (in-place += saves 8-16 MiB RSS!)
+        if has_j0_7 and N1 >= r7_chunk:
+            u76_r1 = extract_half_cols(U["76_half"], A, A - 1, r1_7_off, r7_chunk)
+            u76_r1 += bonus0
+        else:
+            u76_r1 = None
+        yj1_7 = (r1_7_off >> (2 * (A - 2))) & 3 if can_hoist_j1_7 else -1
+        if yj1_7 in (1, 3):
+            u75_r1 = extract_half_cols(U["75_half"], A, A - 2, r1_7_off & (N2 - 1), r7_chunk)
+            u75_r1 += bonus1
+        else:
+            u75_r1 = None
+        yj2_7 = (r1_7_off >> (2 * (A - 3))) & 3 if u74_j2 is not None else -1
+        yj2_6 = (r1_6_off >> (2 * (A - 4))) & 3 if u83_ev is not None else -1
+
+        ur7_slices = []
+        for j in j_L7_a:
+            a_rem = A - j
+            if a_rem == A - 1:
+                sl = np.empty((N1, r7_chunk), np.int16)
+                for q in range(4):
+                    extract_block_zm(U["66_k4"], A - 1, r1_7_off + q * r6_chunk, r6_chunk, helpers6, U66_blk)
+                    sl[:, q * r6_chunk : (q + 1) * r6_chunk] = U66_blk
+            elif a_rem == A - 2:
+                sl = extract_half_T_cols(U["65_half"], A - 1, A - 2, r1_7_off, r7_chunk).copy()
+            else:
+                sl = U[a_rem, A - 1][:, r1_7_off : r1_7_off + r7_chunk].copy()
+            if j < 5:
+                sl += np.int16(d_i - (j + 2) * m_i)
+            ur7_slices.append((j, a_rem, sl))
+
+        ur6_slices = []
+        for j in j_L6_a:
+            a_rem = A + 1 - j
+            if a_rem == A:
+                sl = extract_half_cols(U["75_half"], A, A - 2, r1_6_off, r6_chunk)
+            elif a_rem == A - 1:
+                sl = extract_half_cols(U["65_half"], A - 1, A - 2, r1_6_off, r6_chunk)
+            else:
+                sl = U[a_rem, A - 2][:, r1_6_off : r1_6_off + r6_chunk].copy()
+            if j < 5:
+                sl += np.int16(d_i - (j + 2) * m_i)
+            ur6_slices.append((j, a_rem, sl))
+
+        for y0 in (0, 2, 1, 3):
+            r6_0 = y0 * N2 + r1_6_off
+            r6_1 = r6_0 + r6_chunk
+            r6_fl = (r6_0 ^ fm6) & ~(r6_chunk - 1)
+            r7_0 = 4 * r6_0
+            r7_1 = r7_0 + r7_chunk
+            ljs_y0 = ljs_by_y[y0]
+
+            np.copyto(H1_col_buf, H1[:, r6_0:r6_1])
+            extract_block_zm(H0, A, r7_0, r7_chunk, helpers7, H0_blk)
+
+            # ---- On-the-fly G7 for r7_0:r7_1 ----
+            u67_blk = extract_half_T_cols(U["76_half"], A, A - 1, r7_0, r7_chunk) if need_u67_f else None
+            u67_h = extract_half_T_even_cols(U["76_half"], A, A - 1, r7_0, r7_chunk, f_r7c, f_A2) if need_u67_h else None
+            u57_blk = extract_half_T_cols(U["75_half"], A, A - 2, r7_0, r7_chunk) if need_u57_f else None
+            u57_h = extract_half_T_even_cols(U["75_half"], A, A - 2, r7_0, r7_chunk, f_r7c, f_A3) if need_u57_h else None
+            u47_blk = extract_half_T_cols(U["74_half"], A, A - 3, r7_0, r7_chunk) if need_u47_f else None
+            u47_h = extract_half_T_even_cols(U["74_half"], A, A - 3, r7_0, r7_chunk, f_r7c, f_A4) if (need_u47_h and A >= 4) else None
+
+            def u_src7(ct):
+                if ct == A - 1:
+                    return u67_blk
+                if ct == A - 2:
+                    return u57_blk
+                if ct == A - 3:
+                    return u47_blk
+                return U[ct, A][:, r7_0:r7_1]
+
+            def u_half7(ct):
+                if ct == A:
+                    return H0_blk.reshape(4, -1, r7_chunk)[::2]
+                if ct == A - 1:
+                    return u67_h if u67_h is not None else u67_blk.reshape(4, -1, r7_chunk)[::2]
+                if ct == A - 2:
+                    return u57_h if u57_h is not None else u57_blk.reshape(4, -1, r7_chunk)[::2]
+                if ct == A - 3:
+                    return u47_h if u47_h is not None else u47_blk.reshape(4, -1, r7_chunk)[::2]
+                return U[ct, A][:, r7_0:r7_1].reshape(4, -1, r7_chunk)[::2]
+
+            G7 = build_gaps_outer_zm(
+                u_src7, A, C7, r_max7, r7_chunk, mu32, D32, hmin, hmax, gap_sc7, u_half7, ml_bon7, min_b7, max_b7
+            )
+            del u67_blk, u67_h, u57_blk, u57_h, u47_blk, u47_h
+            for c in range(C7 + 1):
+                assert -32768 <= int(G7[c].min()) + jmin_7[c] <= int(G7[c].max()) + jmax_7[c] <= 32767
+
+            H0_blk += neg_mu
+
+            # ---- PHASE A: Decision (A+1, A) ----
+            delR_specs = []
+            for pos in range(n_delR):
+                suf = P[A - 1 - pos]
+                unit = 4 * suf
+                if suf >= r7_chunk:
+                    c0 = (r7_0 // unit) * suf + (r7_0 % suf)
+                    delR_specs.append((True, c0, c0 + r7_chunk, 0, 0))
+                else:
+                    c0 = (r7_0 // unit) * suf
+                    c1 = (r7_1 // unit) * suf
+                    delR_specs.append((False, c0, c1, r7_chunk // unit, suf))
+
+            uk7_contig = {k: np.ascontiguousarray(U[A + 1 - k, A][:, r7_0:r7_1]) for k in keep_B7_a}
+
+            for x in (0, 2):
+                xh = x // 2
+                l_off = x * NA
+                h_x = H0_blk[x * N1 : (x + 1) * N1]
+                g0_sl = G7[0]
+                gc_list = [G7[c][xh * P[c - 1] : (xh + 1) * P[c - 1]] for c in range(1, C7 + 1)]
+                uk_list = [(k, B[k][x * P[k - 1] : (x + 1) * P[k - 1]], uk7_contig[k]) for k in keep_B7_a]
+                pair_j0 = (u76_r1 is not None) and bool(pair[x, y0])
+                pair_j1 = (u75_r1 is not None) and bool(pair[x, yj1_7])
+                pair_j2 = (u74_j2 is not None) and bool(pair[x, yj2_7])
+                yjs_x = yjs_by_x[x]
+
+                for i0 in range(0, NA, rc7):
+                    i1 = i0 + rc7
+                    li0 = xh * NA + i0
+                    li1 = xh * NA + i1
+
+                    # 1a. Delete L[0]
+                    np.copyto(t7_buf, H0_blk[i0:i1])
+
+                    # 1b. Delete L[1..n_delL7-1]
+                    for pos in range(1, n_delL7):
+                        unit = P[A + 1 - pos]
+                        suf = P[A - pos]
+                        if unit <= rc7:
+                            tv = t7_buf.reshape(rc7 // unit, 4, suf, r7_chunk)
+                            np.maximum(tv, h_x.reshape(P[pos - 1], suf, r7_chunk)[i0 // unit : i1 // unit, None, :, :], out=tv)
+                        else:
+                            pre_idx = i0 // unit
+                            off = i0 % suf
+                            np.maximum(t7_buf, h_x[pre_idx * suf + off : pre_idx * suf + off + rc7], out=t7_buf)
+
+                    # 1c. Delete R[0..n_delR-1] -> H1 - mu
+                    for idx_r, (is_big, c0, c1, n_blk, suf) in enumerate(delR_specs):
+                        if idx_r == 0 and H1_delR0_neg is not None:
+                            np.maximum(t7_buf, H1_delR0_neg[li0:li1], out=t7_buf)
+                        elif is_big:
+                            np.add(H1[li0:li1, c0:c1], neg_mu, out=tmp7_buf)
+                            np.maximum(t7_buf, tmp7_buf, out=t7_buf)
+                        else:
+                            tv = t7_buf.reshape(rc7, n_blk, 4, suf)
+                            tmp_sl = tmp7_buf[:, : c1 - c0]
+                            if c0 == r6_0 and c1 == r6_1:
+                                np.add(H1_col_buf[li0:li1], neg_mu, out=tmp_sl)
+                            else:
+                                np.add(H1[li0:li1, c0:c1], neg_mu, out=tmp_sl)
+                            np.maximum(tv, tmp_sl.reshape(rc7, n_blk, 1, suf), out=tv)
+
+                    # 2a. Pair L[0]-R[j]
+                    if pair_j0:
+                        np.maximum(t7_buf, u76_r1[i0:i1], out=t7_buf)
+                    if pair_j1:
+                        np.maximum(t7_buf, u75_r1[i0:i1], out=t7_buf)
+                    if pair_j2:
+                        np.maximum(t7_buf, u74_j2[i0:i1], out=t7_buf)
+                    if u73_j3 is not None:
+                        rem3 = P[A - 4]
+                        tv3 = t7_buf.reshape(rc7, r7_chunk // (4 * rem3), 4, rem3)
+                        u3_sl = u73_j3[i0:i1, None, :]
+                        for yj in yjs_x:
+                            np.maximum(tv3[:, :, yj, :], u3_sl, out=tv3[:, :, yj, :])
+                    for j in jR7_loop:
+                        b_rem = A - 1 - j
+                        rem_sz = P[b_rem]
+                        if rem_sz >= r7_chunk:
+                            yj = (r7_0 >> (2 * b_rem)) & 3
+                            if pair[x, yj]:
+                                bonus = np.int16(d_i - (j + 2) * m_i)
+                                if j == 1:
+                                    src = slice_half_rows_cols(U["75_half"], A, A - 2, i0, rc7, r7_0 & (rem_sz - 1), r7_chunk, f_rc7, f_r7c)
+                                elif j == 2:
+                                    src = slice_half_rows_cols(U["74_half"], A, A - 3, i0, rc7, r7_0 & (rem_sz - 1), r7_chunk, f_rc7, f_r7c)
+                                else:
+                                    off = r7_0 & (rem_sz - 1)
+                                    src = U[A, b_rem][i0:i1, off : off + r7_chunk]
+                                np.add(src, bonus, out=tmp7_buf)
+                                np.maximum(t7_buf, tmp7_buf, out=t7_buf)
+                        else:
+                            n_sk = r7_chunk // (4 * rem_sz)
+                            tv = t7_buf.reshape(rc7, n_sk, 4, rem_sz)
+                            if j >= 5:
+                                sk0 = r7_0 // (4 * rem_sz)
+                                hp_sl = HP[j][sk0 : sk0 + n_sk]
+                                cand = tmp7_buf.ravel()[: rc7 * n_sk * rem_sz].reshape(rc7, n_sk, rem_sz)
+                                np.add(U[A, b_rem][i0:i1, None, :], hp_sl[None, :, None], out=cand)
+                                for yj in yjs_x:
+                                    np.maximum(tv[:, :, yj, :], cand, out=tv[:, :, yj, :])
+                            else:
+                                bonus = np.int16(d_i - (j + 2) * m_i)
+                                cand = tmp7_buf.ravel()[: rc7 * rem_sz].reshape(rc7, rem_sz)
+                                if j == 1:
+                                    np.add(slice_half_rows_cols(U["75_half"], A, A - 2, i0, rc7, 0, rem_sz, f_rc7, flip(A - 2)), bonus, out=cand)
+                                elif j == 2:
+                                    np.add(slice_half_rows_cols(U["74_half"], A, A - 3, i0, rc7, 0, rem_sz, f_rc7, flip(A - 3)), bonus, out=cand)
+                                else:
+                                    np.add(U[A, b_rem][i0:i1], bonus, out=cand)
+                                for yj in yjs_x:
+                                    np.maximum(tv[:, :, yj, :], cand[:, None, :], out=tv[:, :, yj, :])
+
+                    # 2b. Pair R[0]-L[j]
+                    for j, a_rem, ur_sl in ur7_slices:
+                        rem_sz = P[a_rem]
+                        unit = 4 * rem_sz
+                        if j >= 5:
+                            if unit <= rc7:
+                                n_pre = rc7 // unit
+                                tv = t7_buf.reshape(n_pre, 4, rem_sz, r7_chunk)
+                                hp_sl = HP[j][x * P[j - 1] + i0 // unit : x * P[j - 1] + i1 // unit]
+                                cand = tmp7_buf[: n_pre * rem_sz].reshape(n_pre, rem_sz, r7_chunk)
+                                np.add(ur_sl[None, :, :], hp_sl[:, None, None], out=cand)
+                                for lj in ljs_y0:
+                                    np.maximum(tv[:, lj, :, :], cand, out=tv[:, lj, :, :])
+                            else:
+                                lj = (i0 // rem_sz) & 3
+                                if pair[y0, lj]:
+                                    pre = x * P[j - 1] + i0 // unit
+                                    np.add(ur_sl[(i0 & (rem_sz - 1)) : (i0 & (rem_sz - 1)) + rc7], HP[j][pre], out=tmp7_buf)
+                                    np.maximum(t7_buf, tmp7_buf, out=t7_buf)
+                        else:
+                            if unit <= rc7:
+                                tv = t7_buf.reshape(rc7 // unit, 4, rem_sz, r7_chunk)
+                                for lj in ljs_y0:
+                                    np.maximum(tv[:, lj, :, :], ur_sl[None, :, :], out=tv[:, lj, :, :])
+                            else:
+                                lj = (i0 // rem_sz) & 3
+                                if pair[y0, lj]:
+                                    off = i0 & (rem_sz - 1)
+                                    np.maximum(t7_buf, ur_sl[off : off + rc7], out=t7_buf)
+
+                    # 3a. Local stopped fold on L (c = 0..C7)
+                    np.add(J[A + 1][l_off + i0 : l_off + i1, None], g0_sl, out=tmp7_buf)
+                    np.maximum(t7_buf, tmp7_buf, out=t7_buf)
+                    for c, gc_a in enumerate(gc_list, 1):
+                        sz = P[A + 1 - c]
+                        if sz <= rc7:
+                            tv = t7_buf.reshape(-1, sz, r7_chunk)
+                            bv = tmp7_buf.reshape(-1, sz, r7_chunk)
+                            np.add(gc_a[i0 // sz : i1 // sz, None, :], J[A + 1 - c][None, :, None], out=bv)
+                            np.maximum(tv, bv, out=tv)
+                        else:
+                            np.add(gc_a[i0 // sz : i0 // sz + 1], J[A + 1 - c][i0 % sz : i0 % sz + rc7, None], out=tmp7_buf)
+                            np.maximum(t7_buf, tmp7_buf, out=t7_buf)
+
+                    # 3b. Local stopped fold on R (c = 0..C8)
+                    np.add(G8[0][0, li0:li1, None], J[A][None, r7_0:r7_1], out=tmp7_buf)
+                    np.maximum(t7_buf, tmp7_buf, out=t7_buf)
+                    for c in range(1, C8 + 1):
+                        sz_r = P[A - c]
+                        if g8_is_T[c]:
+                            tv = t7_buf.reshape(rc7, r7_chunk // sz_r, sz_r)
+                            bv = tmp7_buf.reshape(rc7, r7_chunk // sz_r, sz_r)
+                            np.add(G8[c][li0:li1, r7_0 // sz_r : r7_1 // sz_r][:, :, None], J[A - c][None, None, :], out=bv)
+                            np.maximum(tv, bv, out=tv)
+                        else:
+                            rc_idx = r7_0 // sz_r
+                            ro = r7_0 % sz_r
+                            np.add(G8[c][rc_idx, li0:li1, None], J[A - c][None, ro : ro + r7_chunk], out=tmp7_buf)
+                            np.maximum(t7_buf, tmp7_buf, out=t7_buf)
+
+                    # 4a. Direct prefix fold on L (k in keep_B7)
+                    for k, bk, uk in uk_list:
+                        sz = P[A + 1 - k]
+                        if sz <= rc7:
+                            tv = t7_buf.reshape(-1, sz, r7_chunk)
+                            bv = tmp7_buf.reshape(-1, sz, r7_chunk)
+                            np.add(bk[i0 // sz : i1 // sz, None, None], uk[None, :, :], out=bv)
+                            np.maximum(tv, bv, out=tv)
+                        else:
+                            np.add(bk[i0 // sz], uk[i0 % sz : i0 % sz + rc7], out=tmp7_buf)
+                            np.maximum(t7_buf, tmp7_buf, out=t7_buf)
+
+                    # 4b. Direct prefix fold on R (k in keep_BR7) -> B[k](R[:k]) + U[A+1, A-k](L, R[k:])
+                    for k in keep_BR7_a:
+                        b_rem = A - k
+                        sz_r = P[b_rem]
+                        u8_b = U["84_half"] if (b_rem == A - 3) else U["8_half", b_rem]
+                        if sz_r <= r7_chunk:
+                            tv = t7_buf.reshape(rc7, r7_chunk // sz_r, sz_r)
+                            bv = tmp7_buf.reshape(rc7, r7_chunk // sz_r, sz_r)
+                            np.add(B[k][r7_0 // sz_r : r7_1 // sz_r][None, :, None], u8_b[li0:li1, None, :], out=bv)
+                            np.maximum(tv, bv, out=tv)
+                        else:
+                            ro = r7_0 % sz_r
+                            np.add(B[k][r7_0 // sz_r], u8_b[li0:li1, ro : ro + r7_chunk], out=tmp7_buf)
+                            np.maximum(t7_buf, tmp7_buf, out=t7_buf)
+
+                    if grow:
+                        H76_out[li0:li1, r7_0:r7_1] = t7_buf
+                    else:
+                        # Average over L[A] -> av7_buf (for T0)
+                        tv4L = t7_buf.reshape(-1, 4, r7_chunk)
+                        s32_7L[:] = tv4L[:, 0]
+                        s32_7L += tv4L[:, 1]
+                        s32_7L += tv4L[:, 2]
+                        s32_7L += tv4L[:, 3]
+                        s32_7L >>= 2
+                        av7_buf[xh * N1 + i0 // 4 : xh * N1 + i1 // 4] = s32_7L
+
+                        # Average over R[A-1] -> T86_col (R-read branch of H1)
+                        tv4R = t7_buf.reshape(rc7, r6_chunk, 4)
+                        s32_7R[:] = tv4R[:, :, 0]
+                        s32_7R += tv4R[:, :, 1]
+                        s32_7R += tv4R[:, :, 2]
+                        s32_7R += tv4R[:, :, 3]
+                        s32_7R >>= 2
+                        T86_col[li0:li1] = s32_7R
+
+            if not grow:
+                offer_block_zm(T0, A, r7_0, r7_chunk, av7_buf, helpers7, tmp_av7)
+            del G7
+
+            # ---- On-the-fly G6 for r6_0:r6_1 ----
+            u76_blk = extract_half_cols(U["76_half"], A, A - 1, r6_0, r6_chunk)
+            extract_block_zm(U["66_k4"], A - 1, r6_0, r6_chunk, helpers6, U66_blk)
+            u56_blk = extract_half_T_cols(U["65_half"], A - 1, A - 2, r6_0, r6_chunk)
+
+            def u_src6(ct):
+                if ct == A:
+                    return u76_blk
+                if ct == A - 1:
+                    return U66_blk
+                if ct == A - 2:
+                    return u56_blk
+                return U[ct, A - 1][:, r6_0:r6_1]
+
+            def u_half6(ct):
+                if ct == A + 1:
+                    return H1_col_buf
+                if ct == A:
+                    return u76_blk.reshape(4, -1, r6_chunk)[::2]
+                if ct == A - 1:
+                    return U66_blk.reshape(4, -1, r6_chunk)[::2]
+                if ct == A - 2:
+                    return u56_blk.reshape(4, -1, r6_chunk)[::2]
+                return U[ct, A - 1][:, r6_0:r6_1].reshape(4, -1, r6_chunk)[::2]
+
+            G6 = build_gaps_outer_zm(
+                u_src6, A + 1, C6, r_max6, r6_chunk, mu32, D32, hmin, hmax, gap_sc6, u_half6, ml_bon6, min_b6, max_b6
+            )
+            for c in range(C6 + 1):
+                assert -32768 <= int(G6[c].min()) + jmin_6[c] <= int(G6[c].max()) + jmax_6[c] <= 32767
+
+            # ---- PHASE B: Decision (A+2, A-1) -> max into T86_col (L-read branch of H1) ----
+            # Mutate H1_col_buf in-place to H1_col_neg after G6 is done (-4 MiB RAM!)
+            H1_col_buf += neg_mu
+            np.take(H1[:, r6_fl : r6_fl + r6_chunk], f_r6c, axis=1, out=H1_fl_neg_buf)
+            H1_fl_neg_buf += neg_mu
+            H1_fl_neg = H1_fl_neg_buf
+
+            N_A1 = P[A + 1]
+            fm_A1 = (N_A1 - 1) // 3
+            a6_dec = A + 2
+
+            uk6_map = {}
+            for k in keep_B6_a:
+                a_rem = a6_dec - k
+                if a_rem == A:
+                    uk6_map[k] = u76_blk
+                elif a_rem == A - 1:
+                    uk6_map[k] = U66_blk
+                elif a_rem == A - 2:
+                    uk6_map[k] = np.ascontiguousarray(u56_blk)
+                else:
+                    uk6_map[k] = np.ascontiguousarray(U[a_rem, A - 1][:, r6_0:r6_1])
+
+            for x in (0, 2):
+                xh = x // 2
+                l_off = x * N_A1
+                h1_x = H1_col_neg[xh * NA : (xh + 1) * NA]
+                g0_sl = G6[0]
+                gc_list = [G6[c][xh * P[c - 1] : (xh + 1) * P[c - 1]] for c in range(1, C6 + 1)]
+                uk_list = [(k, B[k][x * P[k - 1] : (x + 1) * P[k - 1]], uk6_map[k]) for k in keep_B6_a]
+                pair_j0_6 = has_j0_6 and bool(pair[x, y0])
+                pair_j1_6 = (u84_col_buf is not None) and (yj1_6 in (1, 3)) and bool(pair[x, yj1_6])
+                pair_j2_6 = (u83_ev is not None) and bool(pair[x, yj2_6])
+                yjs_x = yjs_by_x[x]
+
+                for i0 in range(0, N_A1, rc6):
+                    i1 = i0 + rc6
+
+                    # 1a. Delete L[0] -> H1(L[1..A+1], R_6) - mu
+                    l1_lead = i0 >> (2 * A)
+                    if l1_lead % 2 == 0:
+                        j0 = (l1_lead // 2) * NA + (i0 & (NA - 1))
+                        np.copyto(t6_buf, H1_col_neg[j0 : j0 + rc6])
+                    else:
+                        i_fl = (i0 ^ fm_A1) & ~(rc6 - 1)
+                        j0 = ((i_fl >> (2 * A)) // 2) * NA + (i_fl & (NA - 1))
+                        np.take(H1_fl_neg[j0 : j0 + rc6], f_rc6, axis=0, out=t6_buf)
+
+                    # 1b. Delete L[1..n_delL6-1]
+                    for pos in range(1, n_delL6):
+                        unit = P[a6_dec - pos]
+                        suf = P[A + 1 - pos]
+                        if unit <= rc6:
+                            tv = t6_buf.reshape(rc6 // unit, 4, suf, r6_chunk)
+                            np.maximum(tv, h1_x.reshape(P[pos - 1], suf, r6_chunk)[i0 // unit : i1 // unit, None, :, :], out=tv)
+                        else:
+                            pre_idx = i0 // unit
+                            off = i0 % suf
+                            np.maximum(t6_buf, h1_x[pre_idx * suf + off : pre_idx * suf + off + rc6], out=t6_buf)
+
+                    # 2a. Pair L[0]-R[j]
+                    if pair_j0_6:
+                        if l1_lead % 2 == 0:
+                            np.maximum(t6_buf, u85_col_buf[j0 : j0 + rc6], out=t6_buf)
+                        else:
+                            np.take(u85_fl_buf[j0 : j0 + rc6], f_rc6, axis=0, out=tmp6_buf)
+                            np.maximum(t6_buf, tmp6_buf, out=t6_buf)
+                    if pair_j1_6:
+                        if l1_lead % 2 == 0:
+                            np.maximum(t6_buf, u84_col_buf[j0 : j0 + rc6], out=t6_buf)
+                        else:
+                            np.take(u84_fl_buf[j0 : j0 + rc6], f_rc6, axis=0, out=tmp6_buf)
+                            np.maximum(t6_buf, tmp6_buf, out=t6_buf)
+                    if pair_j2_6:
+                        if l1_lead % 2 == 0:
+                            np.maximum(t6_buf, u83_ev[j0 : j0 + rc6], out=t6_buf)
+                        else:
+                            np.take(u83_fl[j0 : j0 + rc6], f_rc6, axis=0, out=tmp6_buf)
+                            np.maximum(t6_buf, tmp6_buf, out=t6_buf)
+                    if u82_j3 is not None:
+                        rem3 = P[A - 5]
+                        tv3 = t6_buf.reshape(rc6, r6_chunk // (4 * rem3), 4, rem3)
+                        u3_sl = u82_j3[i0:i1, None, :]
+                        for yj in yjs_x:
+                            np.maximum(tv3[:, :, yj, :], u3_sl, out=tv3[:, :, yj, :])
+                    if u80_j5 is not None:
+                        n_sk = r6_chunk // 4
+                        sk0 = r6_0 // 4
+                        hp_sl = HP[5][sk0 : sk0 + n_sk]
+                        tv5 = t6_buf.reshape(rc6, n_sk, 4)
+                        cand = tmp6_buf[:, :n_sk]
+                        np.add(u80_j5[i0:i1, None], hp_sl[None, :], out=cand)
+                        for yj in yjs_x:
+                            np.maximum(tv5[:, :, yj], cand, out=tv5[:, :, yj])
+                    for j in jR6_loop:
+                        b_rem = A - 2 - j
+                        rem_sz = P[b_rem]
+                        if rem_sz >= r6_chunk:
+                            yj = (r6_0 >> (2 * b_rem)) & 3
+                            if pair[x, yj]:
+                                bonus = np.int16(d_i - (j + 2) * m_i)
+                                src = slice_half_rows_cols(
+                                    U["84_half"] if j == 1 else U["8_half", b_rem],
+                                    A + 1, b_rem, i0, rc6, r6_0 & (rem_sz - 1), r6_chunk, f_rc6, f_r6c,
+                                )
+                                np.add(src, bonus, out=tmp6_buf)
+                                np.maximum(t6_buf, tmp6_buf, out=t6_buf)
+                        else:
+                            n_sk = r6_chunk // (4 * rem_sz)
+                            tv = t6_buf.reshape(rc6, n_sk, 4, rem_sz)
+                            src_full = slice_half_rows_cols(
+                                U["84_half"] if j == 1 else U["8_half", b_rem],
+                                A + 1, b_rem, i0, rc6, 0, rem_sz, f_rc6, flip(b_rem),
+                            )
+                            if j >= 5:
+                                sk0 = r6_0 // (4 * rem_sz)
+                                hp_sl = HP[j][sk0 : sk0 + n_sk]
+                                cand = tmp6_buf.ravel()[: rc6 * n_sk * rem_sz].reshape(rc6, n_sk, rem_sz)
+                                np.add(src_full[:, None, :], hp_sl[None, :, None], out=cand)
+                                for yj in yjs_x:
+                                    np.maximum(tv[:, :, yj, :], cand, out=tv[:, :, yj, :])
+                            else:
+                                bonus = np.int16(d_i - (j + 2) * m_i)
+                                cand = tmp6_buf.ravel()[: rc6 * rem_sz].reshape(rc6, rem_sz)
+                                np.add(src_full, bonus, out=cand)
+                                for yj in yjs_x:
+                                    np.maximum(tv[:, :, yj, :], cand[:, None, :], out=tv[:, :, yj, :])
+
+                    # 2b. Pair R[0]-L[j]
+                    for j, a_rem, ur_sl in ur6_slices:
+                        rem_sz = P[a_rem]
+                        unit = 4 * rem_sz
+                        if j >= 5:
+                            if unit <= rc6:
+                                n_pre = rc6 // unit
+                                tv = t6_buf.reshape(n_pre, 4, rem_sz, r6_chunk)
+                                hp_sl = HP[j][x * P[j - 1] + i0 // unit : x * P[j - 1] + i1 // unit]
+                                cand = tmp6_buf[: n_pre * rem_sz].reshape(n_pre, rem_sz, r6_chunk)
+                                np.add(ur_sl[None, :, :], hp_sl[:, None, None], out=cand)
+                                for lj in ljs_y0:
+                                    np.maximum(tv[:, lj, :, :], cand, out=tv[:, lj, :, :])
+                            else:
+                                lj = (i0 // rem_sz) & 3
+                                if pair[y0, lj]:
+                                    pre = x * P[j - 1] + i0 // unit
+                                    np.add(ur_sl[(i0 & (rem_sz - 1)) : (i0 & (rem_sz - 1)) + rc6], HP[j][pre], out=tmp6_buf)
+                                    np.maximum(t6_buf, tmp6_buf, out=t6_buf)
+                        else:
+                            if unit <= rc6:
+                                tv = t6_buf.reshape(rc6 // unit, 4, rem_sz, r6_chunk)
+                                for lj in ljs_y0:
+                                    np.maximum(tv[:, lj, :, :], ur_sl[None, :, :], out=tv[:, lj, :, :])
+                            else:
+                                lj = (i0 // rem_sz) & 3
+                                if pair[y0, lj]:
+                                    off = i0 & (rem_sz - 1)
+                                    np.maximum(t6_buf, ur_sl[off : off + rc6], out=t6_buf)
+
+                    # 3. Local stopped fold on L (c = 0..C6)
+                    np.add(J[a6_dec][l_off + i0 : l_off + i1, None], g0_sl, out=tmp6_buf)
+                    np.maximum(t6_buf, tmp6_buf, out=t6_buf)
+                    for c, gc_a in enumerate(gc_list, 1):
+                        sz = P[a6_dec - c]
+                        if sz <= rc6:
+                            tv = t6_buf.reshape(-1, sz, r6_chunk)
+                            bv = tmp6_buf.reshape(-1, sz, r6_chunk)
+                            np.add(gc_a[i0 // sz : i1 // sz, None, :], J[a6_dec - c][None, :, None], out=bv)
+                            np.maximum(tv, bv, out=tv)
+                        else:
+                            np.add(gc_a[i0 // sz : i0 // sz + 1], J[a6_dec - c][i0 % sz : i0 % sz + rc6, None], out=tmp6_buf)
+                            np.maximum(t6_buf, tmp6_buf, out=t6_buf)
+
+                    # 4. Direct prefix fold on L (k in keep_B6)
+                    for k, bk, uk in uk_list:
+                        sz = P[a6_dec - k]
+                        if sz <= rc6:
+                            tv = t6_buf.reshape(-1, sz, r6_chunk)
+                            bv = tmp6_buf.reshape(-1, sz, r6_chunk)
+                            np.add(bk[i0 // sz : i1 // sz, None, None], uk[None, :, :], out=bv)
+                            np.maximum(tv, bv, out=tv)
+                        else:
+                            np.add(bk[i0 // sz], uk[i0 % sz : i0 % sz + rc6], out=tmp6_buf)
+                            np.maximum(t6_buf, tmp6_buf, out=t6_buf)
+
+                    if grow:
+                        H85_out[xh * N_A1 + i0 : xh * N_A1 + i1, r6_0:r6_1] = t6_buf
+                    else:
+                        # Average over L[A+1] -> max into T86_col (zero temp allocation!)
+                        tv4 = t6_buf.reshape(-1, 4, r6_chunk)
+                        s32_6L[:] = tv4[:, 0]
+                        s32_6L += tv4[:, 1]
+                        s32_6L += tv4[:, 2]
+                        s32_6L += tv4[:, 3]
+                        s32_6L >>= 2
+                        av_i16 = tmp6_buf[: rc6 // 4]
+                        av_i16[:] = s32_6L
+                        dst_sl = T86_col[xh * NA + i0 // 4 : xh * NA + i1 // 4]
+                        np.maximum(dst_sl, av_i16, out=dst_sl)
+
+            if not grow:
+                # Strip-based zero-mmap residual for H1 (-16 MiB peak RSS!)
+                do_sor = (not verify) and (not return_T1) and (sor_num > 0)
+                do_negm = (not verify) and (not return_T1) and (neg_mult > 0)
+                do_h1_acc = (not verify) and (not return_T1) and (do_sor or do_negm or h1_relax_shift > 0 or h1_neg_shift >= 0 or h1_pos_shift >= 0)
+                for d0 in range(0, NH1, d86_step):
+                    d1 = d0 + d86_step
+                    ds = d86_s32[: d1 - d0]
+                    ds[:] = T86_col[d0:d1]
+                    ds -= H1[d0:d1, r6_0:r6_1]
+                    mv = int(ds.min())
+                    if mv < min1:
+                        min1 = mv
+                    sum1 += int(ds.sum(dtype=np.int64))
+                    if do_h1_acc:
+                        if do_negm:
+                            np.minimum(ds, 0, out=ds)
+                            if neg_mult > 1:
+                                ds *= neg_mult
+                        elif do_sor:
+                            if sor_num > 1:
+                                ds *= sor_num
+                            if sor_shift > 0:
+                                ds >>= sor_shift
+                        elif h1_relax_shift > 0:
+                            ds >>= h1_relax_shift
+                        elif h1_pos_shift >= 0:
+                            np.maximum(ds, 0, out=ds)
+                            if h1_pos_shift > 0:
+                                ds >>= h1_pos_shift
+                        else:
+                            np.minimum(ds, 0, out=ds)
+                            if h1_neg_shift > 0:
+                                ds >>= h1_neg_shift
+                        ds += T86_col[d0:d1]
+                        np.clip(ds, -21500, 17500, out=ds)
+                        T86_col[d0:d1] = ds
+                if return_T1:
+                    T1_out[:, r6_0:r6_1] = T86_col
+                elif not verify:
+                    H1[:, r6_0:r6_1] = T86_col
+
+            del G6, u76_blk, u56_blk, uk6_map
+        del ur7_slices, ur6_slices, u76_r1, u75_r1
+
+    # Keep H0 and H1 locked read-only after verify=True so caller can assert immutability!
+
+    if grow:
+        del (
+            U, G8, B, HP, pool, gap_sc, gap_sc7, gap_sc6, H1_delR0_neg,
+            u74_j2, u73_j3, u84_col_buf, u84_fl_buf, u83_ev, u83_fl, u82_j3, u80_j5,
+            helpers7, helpers6,
+        )
+        return H76_out, H85_out
+
+    min0 = 100000
+    sum0 = 0
+    do_sor0 = (not verify) and (not return_T1) and (sor_num > 0)
+    do_negm0 = (not verify) and (not return_T1) and (neg_mult > 0)
+    for r0 in range(0, T0.shape[0], 64):
+        d0 = T0[r0 : r0 + 64].astype(np.int32) - H0[r0 : r0 + 64]
+        min0 = min(min0, int(d0.min()))
+        sum0 += int(d0.sum(dtype=np.int64))
+        if do_negm0:
+            np.minimum(d0, 0, out=d0)
+            if neg_mult > 1:
+                d0 *= neg_mult
+            d0 += T0[r0 : r0 + 64]
+            np.clip(d0, -21500, 17500, out=d0)
+            T0[r0 : r0 + 64] = d0
+        elif do_sor0:
+            if sor_num > 1:
+                d0 *= sor_num
+            if sor_shift > 0:
+                d0 >>= sor_shift
+            d0 += T0[r0 : r0 + 64]
+            np.clip(d0, -21500, 17500, out=d0)
+            T0[r0 : r0 + 64] = d0
+    del d0
+
+    del (
+        U, G8, B, HP, pool, gap_sc, gap_sc7, gap_sc6, H1_delR0_neg,
+        u74_j2, u73_j3, u84_col_buf, u84_fl_buf, u83_ev, u83_fl, u82_j3, u80_j5,
+        helpers7, helpers6,
+    )
+    return T0, (T1_out if return_T1 else H1), min0, sum0, min1, sum1
+
+
+def refill_1shape_zm(H, A):
+    U = {}
+    NA, NH, N1, N2 = P[A], P[A] // 2, P[A - 1], P[A - 2]
+    col_chunk = min(N1, 256)
+    helpers = make_sym_helpers(A, col_chunk)
+    ev_buf = np.empty((NH, col_chunk), np.int16)
+    s32_r = np.empty(NH * (col_chunk // 4), np.int32)
+    u76_h = np.empty((NH, N1), np.int16)
+    for r0 in range(0, NA, col_chunk):
+        extract_block_even(H, A, r0, col_chunk, helpers, ev_buf)
+        _drop1_zm(ev_buf, u76_h[:, r0 // 4 : (r0 + col_chunk) // 4], s32_r)
+    del ev_buf, helpers, s32_r
+    U["76_half"] = u76_h
+    u66_h = drop_i16(u76_h, 0)
+    U["66_k4"] = pack_k4_from_half(u66_h, A - 1)
+    del u66_h
+    u75_h = drop_i16(u76_h, 1)
+    U["75_half"] = u75_h
+    u74_h = drop_i16(u75_h, 1)
+    U["74_half"] = u74_h
+    u65_h = drop_i16(u75_h, 0)
+    cc6 = min(N2, 256)
+    h6 = make_sym_helpers(A - 1, cc6)
+    ev6 = np.empty((N1 // 2, cc6), np.int16)
+    s32_6 = np.empty((N1 // 2) * (cc6 // 4), np.int32)
+    tmp6 = np.empty((N1 // 2, cc6 // 4), np.int16)
+    for r0 in range(0, N1, cc6):
+        extract_block_even(U["66_k4"], A - 1, r0, cc6, h6, ev6)
+        _drop1_zm(ev6, tmp6, s32_6)
+        c0, c1 = r0 // 4, (r0 + cc6) // 4
+        np.maximum(u65_h[:, c0:c1], tmp6, out=u65_h[:, c0:c1])
+    del ev6, h6, s32_6, tmp6
+    U["65_half"] = u65_h
+    if A >= 4:
+        u73 = expand_xor_half(drop_i16(u74_h, 1), A, A - 4)
+        U[A, A - 4] = u73
+        U[A - 4, A] = np.ascontiguousarray(u73.T)
+        u64 = expand_xor_half(np.maximum(drop_i16(u74_h, 0), drop_i16(u65_h, 1)), A - 1, A - 3)
+        U[A - 1, A - 3] = u64
+        U[A - 3, A - 1] = np.ascontiguousarray(u64.T)
+        u55 = expand_xor_half(drop_i16(u65_h, 0), A - 2, A - 2)
+        np.maximum(u55, u55.T, out=u55)
+        U[A - 2, A - 2] = u55
+    for m in reversed(range(2 * A - 4)):
+        for a in range((m + 1) // 2, min(m, A) + 1):
+            b = m - a
+            v = drop_i16(U[a + 1, b], 0) if (a + 1, b) in U else None
+            if (a, b + 1) in U:
+                u = drop_i16(U[a, b + 1], 1)
+                v = u if v is None else np.maximum(v, u)
+            if v is not None:
+                if a == b:
+                    np.maximum(v, v.T, out=v)
+                U[a, b] = v
+                if a != b:
+                    U[b, a] = np.ascontiguousarray(v.T)
+    return U
+
+
+def sweep_1shape_turbo(
+    H, A, mu32, D32, N, J,
+    C_req=4, r_max=5, j_R=(0, 1, 2), j_L=(1, 2), delL_max=2, keep_B=(5,),
+    col_chunk=256, row_chunk=4096, grow=False, extract_H1=False, T0_buf=None,
+):
+    """Zero-mmap turbo 1-shape warm-start sweep with optional extract_H1=True for instant warm H1."""
     a = A + 1
     C = min(C_req, a - 2)
     d_i, m_i = int(D32), int(mu32)
     hmin, hmax = int(H.min()), int(H.max())
-    assert -32768 <= hmin - m_i and hmax <= 32767
-    U = refill_1shape(H, A)
+    U = refill_1shape_zm(H, A)
     NA, NH, N1 = P[A], P[A] // 2, P[A - 1]
     B = {}
     for k in range(5, a + 1):
         if k in keep_B:
             b32 = N[k].astype(np.int32) * d_i - k * m_i
-            bmn, bmx = int(b32.min()), int(b32.max())
-            assert -32768 <= hmin + bmn and hmax + bmx <= 32767
             B[k] = b32.astype(np.int16)
     HP = {}
     for j in set(j_R) | set(j_L):
         if 5 <= j < a:
-            hp32 = N[j].astype(np.int32) * d_i + d_i - (j + 2) * m_i
-            hpmn, hpmx = int(hp32.min()), int(hp32.max())
-            assert -32768 <= hpmn <= hpmx <= 32767
-            assert -32768 <= hmin + hpmn and hmax + hpmx <= 32767
-            HP[j] = hp32.astype(np.int16)
-    jmin = [int(J[a - c].min()) for c in range(C + 1)]
-    jmax = [int(J[a - c].max()) for c in range(C + 1)]
-
+            HP[j] = (N[j].astype(np.int32) * d_i + d_i - (j + 2) * m_i).astype(np.int16)
     if grow:
         T = np.empty((2 * NA, NA), np.int16)
     else:
         T = T0_buf if T0_buf is not None else np.empty_like(H)
         T.fill(np.int16(-32768))
+    H1_out = np.empty((2 * NA, N1), np.int16) if extract_H1 else None
 
     cc = min(N1, col_chunk)
     r6_chunk = cc // 4
@@ -1530,21 +2791,18 @@ def sweep_1shape(
     sz_u66 = N1 * r6_chunk
     sz_tb = rc * cc
     sz_s32 = (rc // 4) * cc
-    pool = np.empty(sz_av + sz_hb + sz_u66 + 2 * sz_tb + 2 * sz_s32 + 7 * pad + 256, np.int16)
+    sz_s32R = rc * r6_chunk if extract_H1 else 1
+    pool = np.empty(sz_av + sz_hb + sz_u66 + 2 * sz_tb + 2 * sz_s32 + 2 * sz_s32R + 8 * pad + 256, np.int16)
     p = 0
-    av_buf = pool[p : p + sz_av].reshape(NH, cc)
-    p += sz_av + pad
-    Hblk = pool[p : p + sz_hb].reshape(NA, cc)
-    p += sz_hb + pad
-    U66_blk = pool[p : p + sz_u66].reshape(N1, r6_chunk)
-    p += sz_u66 + pad
-    t_buf = pool[p : p + sz_tb].reshape(rc, cc)
-    p += sz_tb + pad
-    tmp_buf = pool[p : p + sz_tb].reshape(rc, cc)
-    p += sz_tb + pad
-    if p & 1:
-        p += 1
-    s32 = pool[p : p + 2 * sz_s32].view(np.int32).reshape(rc // 4, cc)
+    av_buf = pool[p : p + sz_av].reshape(NH, cc); p += sz_av + pad
+    Hblk = pool[p : p + sz_hb].reshape(NA, cc); p += sz_hb + pad
+    U66_blk = pool[p : p + sz_u66].reshape(N1, r6_chunk); p += sz_u66 + pad
+    t_buf = pool[p : p + sz_tb].reshape(rc, cc); p += sz_tb + pad
+    tmp_buf = pool[p : p + sz_tb].reshape(rc, cc); p += sz_tb + pad
+    if p & 1: p += 1
+    s32 = pool[p : p + 2 * sz_s32].view(np.int32).reshape(rc // 4, cc); p += 2 * sz_s32 + pad
+    if p & 1: p += 1
+    s32_R = pool[p : p + 2 * sz_s32R].view(np.int32).reshape(rc, r6_chunk) if extract_H1 else None
 
     helpers = make_sym_helpers(A, cc, cA=av_buf)
     helpers6 = make_sym_helpers(A - 1, r6_chunk)
@@ -1558,6 +2816,7 @@ def sweep_1shape(
     f_A4 = flip(A - 4) if A >= 4 else None
     n_delL = min(a, delL_max)
     rm = min(A - 1, r_max)
+    ml_bon, min_b, max_b = prep_ml_bonus(rm, mu32, D32, N)
     r_init = min(A - 1, rm)
     ct_set = set(range(r_init + 1))
     ct_half_set = {c + min(A - c, rm) for c in range(1, C + 1)}
@@ -1567,53 +2826,32 @@ def sweep_1shape(
     need_u57_half = ((A - 2) in ct_half_set) and not need_u57_full
     need_u47_full = (A - 3) in ct_set
     need_u47_half = ((A - 3) in ct_half_set) and not need_u47_full
-    gap_sc = GapScratch(A, C, rm, cc)
+    gap_sc = GapScratch([(A, C, rm, cc)])
     jR_rest = [j for j in j_R if 2 <= j < A]
     has_j0 = 0 in j_R
     has_j1 = 1 in j_R
-    for j in j_R:
-        if j < 5 and j < A:
-            bj = d_i - (j + 2) * m_i
-            assert -32768 <= hmin + bj and hmax + bj <= 32767
-    for j in j_L:
-        if j < 5 and j < a:
-            bj = d_i - (j + 2) * m_i
-            assert -32768 <= hmin + bj and hmax + bj <= 32767
-    u74_j2 = (
-        (extract_half_cols(U["74_half"], A, A - 3, 0, cc) + np.int16(d_i - 4 * m_i))
-        if (2 in jR_rest and A >= 4 and P[A - 3] == cc)
-        else None
-    )
-    u73_j3 = (
-        (U[A, A - 4] + np.int16(d_i - 5 * m_i))
-        if (3 in jR_rest and A >= 4 and P[A - 4] < cc)
-        else None
-    )
-    jR_loop = [
-        j
-        for j in jR_rest
-        if not ((j == 2 and u74_j2 is not None) or (j == 3 and u73_j3 is not None))
-    ]
+    u74_j2 = (extract_half_cols(U["74_half"], A, A - 3, 0, cc) + np.int16(d_i - 4 * m_i)) if (2 in jR_rest and A >= 4 and P[A - 3] == cc) else None
+    u73_j3 = (U[A, A - 4] + np.int16(d_i - 5 * m_i)) if (3 in jR_rest and A >= 4 and P[A - 4] < cc) else None
+    jR_loop = [j for j in jR_rest if not ((j == 2 and u74_j2 is not None) or (j == 3 and u73_j3 is not None))]
 
     for r1_off in range(0, N1, cc):
         r1_end = r1_off + cc
-        u76_r1 = (
-            (extract_half_cols(U["76_half"], A, A - 1, r1_off, cc) + bonus0)
-            if (has_j0 and P[A - 1] >= cc)
-            else None
-        )
+        if has_j0 and P[A - 1] >= cc:
+            u76_r1 = extract_half_cols(U["76_half"], A, A - 1, r1_off, cc)
+            u76_r1 += bonus0
+        else:
+            u76_r1 = None
         yj1_hoist = (r1_off >> (2 * (A - 2))) & 3 if (has_j1 and P[A - 2] >= cc) else -1
-        u75_r1 = (
-            (extract_half_cols(U["75_half"], A, A - 2, r1_off & (P[A - 2] - 1), cc) + bonus1)
-            if yj1_hoist in (1, 3)
-            else None
-        )
+        if yj1_hoist in (1, 3):
+            u75_r1 = extract_half_cols(U["75_half"], A, A - 2, r1_off & (P[A - 2] - 1), cc)
+            u75_r1 += bonus1
+        else:
+            u75_r1 = None
         ur_slices = []
         for j in j_L:
             if j >= a:
                 continue
             a_rem = A - j
-            bonus = np.int16(d_i - (j + 2) * m_i)
             if a_rem == A - 1:
                 sl = np.empty((N1, cc), np.int16)
                 for q in range(4):
@@ -1624,7 +2862,7 @@ def sweep_1shape(
             else:
                 sl = U[a_rem, A - 1][:, r1_off:r1_end].copy()
             if j < 5:
-                sl += bonus
+                sl += np.int16(d_i - (j + 2) * m_i)
             ur_slices.append((j, a_rem, sl))
 
         for y0 in range(4):
@@ -1639,31 +2877,20 @@ def sweep_1shape(
             u47_h = extract_half_T_even_cols(U["74_half"], A, A - 3, r0, cc, f_cc, f_A4) if (need_u47_half and A >= 4) else None
 
             def u_src_1(ct):
-                if ct == A - 1:
-                    return u67_blk
-                if ct == A - 2:
-                    return u57_blk
-                if ct == A - 3:
-                    return u47_blk
+                if ct == A - 1: return u67_blk
+                if ct == A - 2: return u57_blk
+                if ct == A - 3: return u47_blk
                 return U[ct, A][:, r0:r1]
 
             def u_half_1(ct):
-                if ct == A:
-                    return Hblk.reshape(4, -1, cc)[::2]
-                if ct == A - 1:
-                    return u67_h if u67_h is not None else u67_blk.reshape(4, -1, cc)[::2]
-                if ct == A - 2:
-                    return u57_h if u57_h is not None else u57_blk.reshape(4, -1, cc)[::2]
-                if ct == A - 3:
-                    return u47_h if u47_h is not None else u47_blk.reshape(4, -1, cc)[::2]
+                if ct == A: return Hblk.reshape(4, -1, cc)[::2]
+                if ct == A - 1: return u67_h if u67_h is not None else u67_blk.reshape(4, -1, cc)[::2]
+                if ct == A - 2: return u57_h if u57_h is not None else u57_blk.reshape(4, -1, cc)[::2]
+                if ct == A - 3: return u47_h if u47_h is not None else u47_blk.reshape(4, -1, cc)[::2]
                 return U[ct, A][:, r0:r1].reshape(4, -1, cc)[::2]
 
-            G_ch = build_gaps_outer(
-                u_src_1, A, C, rm, cc, mu32, D32, hmin, hmax, gap_sc, u_half_1, N
-            )
+            G_ch = build_gaps_outer_zm(u_src_1, A, C, rm, cc, mu32, D32, hmin, hmax, gap_sc, u_half_1, ml_bon, min_b, max_b)
             del u67_blk, u67_h, u57_blk, u57_h, u47_blk, u47_h
-            for c in range(C + 1):
-                assert -32768 <= int(G_ch[c].min()) + jmin[c] <= int(G_ch[c].max()) + jmax[c] <= 32767
             Hblk += neg_mu
             uk_contig = {k: np.ascontiguousarray(U[a - k, A][:, r0:r1]) for k in range(5, a + 1) if k in keep_B}
 
@@ -1707,17 +2934,12 @@ def sweep_1shape(
                             np.maximum(tv3[:, :, yj, :], u3_sl, out=tv3[:, :, yj, :])
                     for j in jR_loop:
                         b_rem = A - 1 - j
-                        bonus = np.int16(d_i - (j + 2) * m_i)
                         rem_sz = P[b_rem]
                         if rem_sz >= cc:
                             yj = (r0 >> (2 * b_rem)) & 3
                             if pair[x, yj]:
-                                src = (
-                                    slice_half_rows_cols(U["74_half"], A, A - 3, i0, rc, r0 & (rem_sz - 1), cc, f_rc, f_cc)
-                                    if j == 2
-                                    else U[A, b_rem][i0:i1, (r0 & (rem_sz - 1)) : (r0 & (rem_sz - 1)) + cc]
-                                )
-                                np.add(src, bonus, out=tmp_buf)
+                                src = slice_half_rows_cols(U["74_half"], A, A - 3, i0, rc, r0 & (rem_sz - 1), cc, f_rc, f_cc) if j == 2 else U[A, b_rem][i0:i1, (r0 & (rem_sz - 1)) : (r0 & (rem_sz - 1)) + cc]
+                                np.add(src, np.int16(d_i - (j + 2) * m_i), out=tmp_buf)
                                 np.maximum(t_buf, tmp_buf, out=t_buf)
                         else:
                             n_sk = cc // (4 * rem_sz)
@@ -1731,14 +2953,7 @@ def sweep_1shape(
                                     np.maximum(tv[:, :, yj, :], cand, out=tv[:, :, yj, :])
                             else:
                                 cand = tmp_buf.ravel()[: rc * rem_sz].reshape(rc, rem_sz)
-                                if j == 2:
-                                    np.add(
-                                        slice_half_rows_cols(U["74_half"], A, A - 3, i0, rc, 0, rem_sz, f_rc, flip(A - 3)),
-                                        bonus,
-                                        out=cand,
-                                    )
-                                else:
-                                    np.add(U[A, b_rem][i0:i1], bonus, out=cand)
+                                np.add(slice_half_rows_cols(U["74_half"], A, A - 3, i0, rc, 0, rem_sz, f_rc, flip(A - 3)) if j == 2 else U[A, b_rem][i0:i1], np.int16(d_i - (j + 2) * m_i), out=cand)
                                 for yj in yjs_x:
                                     np.maximum(tv[:, :, yj, :], cand[:, None, :], out=tv[:, :, yj, :])
                     for j, a_rem, ur_sl in ur_slices:
@@ -1800,262 +3015,227 @@ def sweep_1shape(
                         s32 += tv4[:, 3]
                         s32 >>= 2
                         av_buf[xh * N1 + i0 // 4 : xh * N1 + i1 // 4] = s32
+                        if extract_H1:
+                            tv4R = t_buf.reshape(rc, r6_chunk, 4)
+                            s32_R[:] = tv4R[:, :, 0]
+                            s32_R += tv4R[:, :, 1]
+                            s32_R += tv4R[:, :, 2]
+                            s32_R += tv4R[:, :, 3]
+                            s32_R >>= 2
+                            H1_out[xh * NA + i0 : xh * NA + i1, r0 // 4 : r1 // 4] = s32_R
             if not grow:
                 offer_block_zm(T, A, r0, cc, av_buf, helpers, Hblk[:NH])
             del G_ch
         del ur_slices, u76_r1, u75_r1
-    return T
+    return (T, H1_out) if extract_H1 else T
 
 
-def min_diff_chunked(T, H, step=512):
-    """Exact int32 minimum and sum of (T - H) using < 4 MiB temporary RAM."""
-    m0 = 1000000000
-    tot = 0
-    nrows = H.shape[0]
-    for r0 in range(0, nrows, step):
-        r1 = min(nrows, r0 + step)
-        d = T[r0:r1].astype(np.int32) - H[r0:r1]
-        mn = int(d.min())
-        if mn < m0:
-            m0 = mn
-        tot += int(d.sum())
-    return m0, tot
+# ==================== INDEPENDENT SCALAR TWO-SHAPE AUDIT & LEGALITY CONTROLS ====================
 
 
-# ==================== INDEPENDENT AUDITS & LEGALITY CONTROLS ====================
+def scalar_audit_2shape(N, mu32, D32):
+    """Exact bit-for-bit scalar recurrence audit of sweep_2shape_zm on ALL 8,192 states at A=3, 6+6 at A=5, 2+2 at A=6."""
+    from functools import lru_cache
+    from itertools import product
+    from random import Random
 
+    letters = "ACGU"
+    d, m = int(D32), int(mu32)
 
-def _layer_g(c, u_int, t, g_int, A, rm, U_col, N, d_i, m_i, cache):
-    key = (c, u_int, t, g_int)
-    if key in cache:
-        return cache[key]
-    if c == 0:
-        val = int(U_col[t][g_int])
-        cache[key] = val
-        return val
-    r_c = min(A - c, rm)
-    if t < r_c:
-        val = sum(_layer_g(c, u_int, t + 1, g_int * 4 + b, A, rm, U_col, N, d_i, m_i, cache) for b in range(4)) >> 2
-        cache[key] = val
-        return val
-    u_last = u_int & 3
-    u_pre = u_int >> 2
-    best = _layer_g(c - 1, u_pre, r_c, g_int, A, rm, U_col, N, d_i, m_i, cache) - m_i
-    best = max(best, int(U_col[c + r_c][(u_int << (2 * r_c)) | g_int]))
-    for j in range(1, r_c + 1):
-        rem_len = r_c - j
-        g_rem = g_int & (P[rem_len] - 1)
-        g_j = (g_int >> (2 * rem_len)) & 3
-        if pair[u_last, g_j]:
-            if j < 6:
-                bon = d_i - (j + 1) * m_i
-            else:
-                sk = g_int >> (2 * (rem_len + 1))
-                bon = int(N[5][sk]) * d_i + d_i - 7 * m_i
-            best = max(best, _layer_g(c - 1, u_pre, rem_len, g_rem, A, rm, U_col, N, d_i, m_i, cache) + bon)
-    cache[key] = best
-    return best
+    def code(s):
+        v = 0
+        for ch in s:
+            v = 4 * v + letters.index(ch)
+        return v
 
+    def flipword(s):
+        return s.translate(str.maketrans("ACGU", "CAUG"))
 
-def _read_k4(M, A, l, r):
-    """Direct O(1) Klein-4 packed lookup M[l, r] with zero temporary buffers."""
-    NH = P[A] // 2
-    N1 = P[A - 1]
-    FM = (P[A] - 1) // 3
-    if (l >> (2 * (A - 1))) & 1:
-        l ^= FM
-        r ^= FM
-    i = ((l >> (2 * (A - 1))) // 2) * N1 + (l & (N1 - 1))
-    if not ((r >> (2 * (A - 1))) & 1):
-        j = ((r >> (2 * (A - 1))) // 2) * N1 + (r & (N1 - 1))
-        return int(M[i, j]) if i <= j else int(M[j, i])
-    rf = r ^ FM
-    j = ((rf >> (2 * (A - 1))) // 2) * N1 + (rf & (N1 - 1))
-    return int(M[i + 1, j]) if i >= j else int(M[j + 1, i])
+    def link(x, y):
+        return x + y in ("AU", "UA", "CG", "GC", "UG", "GU")
 
+    def avg1(f):
+        return sum(f(z) for z in letters) // 4
 
-def scalar_audit_outer(N, mu32, D32):
-    """Low-RAM (< 8 MiB, zero 32 MiB allocations!) bit-for-bit scalar audit of sweep_1shape (A=5, A=6) and Outer ML1 N[5] (r_max=6)."""
-    d_i, m_i = int(D32), int(mu32)
+    # Deterministic XOR-symmetric synthetic J[1..8] for low-RAM pre-Phase-1 audit
+    J_aud = {}
+    for k in range(1, 9):
+        raw = (((np.arange(P[k], dtype=np.int32) * (2903 + 17 * k) + 91) % 3001) - 3500).astype(np.int16)
+        J_aud[k] = np.maximum(raw, raw[flip(k)])
 
-    def audit_width_small(A, C_req, r_max, j_R, j_L, delL_max, keep_B, n_checks):
-        rng = np.random.default_rng(9415100 + A)
-        a = A + 1
-        C = min(C_req, a - 2)
-        rm = min(A - 1, r_max)
-        NH = P[A] // 2
-        cc = min(P[A - 1], 256)
-        helpers_c = make_sym_helpers(A, cc)
-        H_k4 = rng.integers(-600, 600, size=(NH + 1, NH), dtype=np.int16)
-        # Canonicalize Klein-4 upper/lower triangles in place (zero full P[A]xP[A] buffer!)
-        rr, cc_idx = np.ogrid[:NH, :NH]
-        A_tri = np.maximum(H_k4[:NH], H_k4[:NH].T)
-        H_k4[:NH] = np.where(rr <= cc_idx, A_tri, H_k4[:NH])
-        B_tri = np.maximum(H_k4[1:], H_k4[1:].T)
-        H_k4[1:] = np.where(rr >= cc_idx, B_tri, H_k4[1:])
-        del A_tri, B_tri
-
-        J_rand = {}
-        for k in range(1, a + 1):
-            jr = rng.integers(-800, 800, size=P[k], dtype=np.int16)
-            fk = flip(k)
-            J_rand[k] = np.maximum(jr, jr[fk])
-
-        H_k4.flags.writeable = False
-        T_vec = sweep_1shape(
-            H_k4, A, mu32, D32, N, J_rand,
-            C_req=C_req, r_max=r_max, j_R=j_R, j_L=j_L, delL_max=delL_max, keep_B=keep_B,
-            col_chunk=cc, row_chunk=min(P[A - 1], 4096),
+    for A, full_enum, n_rand in [(3, True, 0), (5, False, 6), (6, False, 2)]:
+        NH, N1, FM = P[A] // 2, P[A - 1], (P[A] - 1) // 3
+        NH1 = P[A + 1] // 2
+        H0 = (
+            (((np.arange((NH + 1) * NH) * 7043) % 7001) - 4000)
+            .astype(np.int16)
+            .reshape(NH + 1, NH)
         )
-        # Build U_ref directly via refill_1shape (for A=5, also cross-verify refill_1shape against full exact drop!)
-        U_ref = refill_1shape(H_k4, A)
-        if A == 5:
-            # Verify refill_1shape bit-for-bit against full 1024x1024 (2 MiB) exact expectation!
-            H_full = np.empty((P[5], P[5]), np.int16)
-            blk = np.empty((P[5], cc), np.int16)
-            for r0 in range(0, P[5], cc):
-                extract_block_zm(H_k4, 5, r0, cc, helpers_c, blk)
-                H_full[:, r0 : r0 + cc] = blk
-            U_f = {(5, 5): H_full}
-            for m in reversed(range(10)):
-                for u in range(max(0, m - 5), min(m, 5) + 1):
-                    v = m - u
-                    best = None
-                    if (u + 1, v) in U_f:
-                        cand = (U_f[(u + 1, v)].reshape(P[u], 4, P[v]).astype(np.int32).sum(axis=1) >> 2).astype(np.int16)
-                        best = cand if best is None else np.maximum(best, cand)
-                    if (u, v + 1) in U_f:
-                        cand = (U_f[(u, v + 1)].reshape(P[u], P[v], 4).astype(np.int32).sum(axis=2) >> 2).astype(np.int16)
-                        best = cand if best is None else np.maximum(best, cand)
-                    if u == v:
-                        best = np.maximum(best, best.T)
-                    U_f[(u, v)] = best
-                for u in range(max(0, m - 5), min(m, 5) + 1):
-                    v = m - u
-                    if u > v:
-                        mx = np.maximum(U_f[(u, v)], U_f[(v, u)].T)
-                        U_f[(u, v)] = mx
-                        U_f[(v, u)] = mx.T.copy()
-            assert np.array_equal(expand_xor_half(U_ref["76_half"], 5, 4), U_f[(5, 4)])
-            assert np.array_equal(expand_xor_half(U_ref["75_half"], 5, 3), U_f[(5, 3)])
-            assert np.array_equal(expand_xor_half(U_ref["74_half"], 5, 2), U_f[(5, 2)])
-            assert np.array_equal(expand_xor_half(U_ref["65_half"], 4, 3), U_f[(4, 3)])
-            for u in range(6):
-                for v in range(6):
-                    if (u, v) in U_ref:
-                        assert np.array_equal(U_ref[(u, v)], U_f[(u, v)])
-            del H_full, blk, U_f
+        H1 = (
+            (((np.arange(NH1 * N1) * 5119 + 137) % 7001) - 4000)
+            .astype(np.int16)
+            .reshape(NH1, N1)
+        )
 
-        def read_U(u, v, li, ri):
-            if u == A and v == A:
-                return _read_k4(H_k4, A, li, ri)
-            if u == A - 1 and v == A - 1:
-                return _read_k4(U_ref["66_k4"], A - 1, li, ri)
-            if (u, v) in U_ref:
-                return int(U_ref[(u, v)][li, ri])
-            if (v, u) in U_ref:
-                return int(U_ref[(v, u)][ri, li])
-            if u < v:
-                u, v, li, ri = v, u, ri, li
-            key = {
-                (A, A - 1): "76_half",
-                (A, A - 2): "75_half",
-                (A, A - 3): "74_half",
-                (A - 1, A - 2): "65_half",
-            }[(u, v)]
-            uh = U_ref[key]
-            if (li >> (2 * (u - 1))) & 1:
-                li ^= (P[u] - 1) // 3
-                ri ^= (P[v] - 1) // 3
-            ih = ((li >> (2 * (u - 1))) // 2) * P[u - 1] + (li & (P[u - 1] - 1))
-            return int(uh[ih, ri])
+        def lookup0(M, l, r):
+            if l[0] in "CU":
+                l, r = flipword(l), flipword(r)
+            cl = code(l)
+            i = ((cl >> 1) & N1) | (cl & (N1 - 1))
+            cr = code(r)
+            if r[0] in "AG":
+                j = ((cr >> 1) & N1) | (cr & (N1 - 1))
+                return int(M[min(i, j), max(i, j)])
+            crf = cr ^ FM
+            j = ((crf >> 1) & N1) | (crf & (N1 - 1))
+            return int(M[max(i, j) + 1, min(i, j)])
 
-        def raw_eval(l_idx, r_idx):
-            # Extract only the single column r_idx of U[ct, A] for ct = 0..A (tiny: <= 4096 int16!)
-            U_col = {ct: np.array([read_U(ct, A, i, r_idx) for i in range(P[ct])], np.int16) for ct in range(A + 1)}
-            g_cache = {}
-            s = 0
-            R_digs = [(r_idx >> (2 * (A - 1 - p))) & 3 for p in range(A)]
-            for b in range(4):
-                L_full = (l_idx << 2) | b
-                L_digs = [(L_full >> (2 * (a - 1 - p))) & 3 for p in range(a)]
-                best = -1000000000
-                for pos in range(min(a, delL_max)):
-                    l_del = 0
-                    for p in range(a):
-                        if p != pos:
-                            l_del = (l_del << 2) | L_digs[p]
-                    best = max(best, int(U_col[A][l_del]) - m_i)
-                for j in j_R:
-                    if j < A and pair[L_digs[0], R_digs[j]]:
-                        l_rem = L_full & (P[A] - 1)
-                        b_rem = A - 1 - j
-                        r_rem = r_idx & (P[b_rem] - 1)
-                        bon = (
-                            int(N[j][r_idx >> (2 * (b_rem + 1))]) * d_i + d_i - (j + 2) * m_i
-                            if j >= 5
-                            else d_i - (j + 2) * m_i
-                        )
-                        best = max(best, read_U(A, b_rem, l_rem, r_rem) + bon)
-                for j in j_L:
-                    if j < a and pair[R_digs[0], L_digs[j]]:
-                        a_rem = A - j
-                        l_rem = L_full & (P[a_rem] - 1)
-                        r_rem = r_idx & (P[A - 1] - 1)
-                        bon = (
-                            int(N[j][L_full >> (2 * (a_rem + 1))]) * d_i + d_i - (j + 2) * m_i
-                            if j >= 5
-                            else d_i - (j + 2) * m_i
-                        )
-                        best = max(best, read_U(a_rem, A - 1, l_rem, r_rem) + bon)
-                for c in range(C + 1):
-                    u_code = sum(L_digs[i] << (2 * (c - 1 - i)) for i in range(c))
-                    gv = _layer_g(c, u_code, 0, 0, A, rm, U_col, N, d_i, m_i, g_cache)
-                    best = max(best, gv + int(J_rand[a - c][L_full & (P[a - c] - 1)]))
-                for k in keep_B:
-                    if k <= a:
-                        l_sk = L_full >> (2 * (a - k))
-                        l_rem = L_full & (P[a - k] - 1)
-                        best = max(best, int(N[k][l_sk]) * d_i - k * m_i + int(U_col[a - k][l_rem]))
-                s += best
-            return s >> 2
+        def lookup1(M, l, r):
+            if l[0] in "CU":
+                l, r = flipword(l), flipword(r)
+            cl = code(l)
+            i = (0 if l[0] == "A" else P[A]) + (cl & (P[A] - 1))
+            return int(M[i, code(r)])
 
-        for _ in range(n_checks):
-            l = int(rng.integers(0, P[A]))
-            r = int(rng.integers(0, P[A]))
-            exp = max(raw_eval(l, r), raw_eval(r, l))
-            got = _read_k4(T_vec, A, l, r)
-            assert got == exp, f"Outer audit mismatch A={A} l={l} r={r}: {got} != {exp}"
-        del H_k4, T_vec, U_ref, J_rand
+        T0, T1, min0, sum0, min1, sum1 = sweep_2shape_zm(
+            H0.copy(), H1.copy(), A, mu32, D32, N, J_aud,
+            verify=True, return_T1=True, **CERT_CFG,
+        )
+        H0_ro = H0.copy()
+        H1_ro = H1.copy()
+        T0_v, _, min0_v, sum0_v, min1_v, sum1_v = sweep_2shape_zm(
+            H0_ro, H1_ro, A, mu32, D32, N, J_aud,
+            verify=True, return_T1=False, **CERT_CFG,
+        )
+        assert not H0_ro.flags.writeable and not H1_ro.flags.writeable
+        assert np.array_equal(T0, T0_v) and (min0, sum0, min1, sum1) == (min0_v, sum0_v, min1_v, sum1_v)
 
-    audit_width_small(5, C_req=4, r_max=4, j_R=(0, 1, 2, 3), j_L=(1, 2, 3, 5), delL_max=6, keep_B=(5,), n_checks=12)
-    audit_width_small(6, C_req=5, r_max=5, j_R=(0, 1, 2, 3, 5), j_L=(1, 2, 3, 5, 6), delL_max=7, keep_B=(5, 7), n_checks=4)
+        @lru_cache(None)
+        def U(l, r):
+            a, b = len(l), len(r)
+            if a == A and b == A:
+                return lookup0(H0, l, r)
+            if a == A + 1 and b == A - 1:
+                return lookup1(H1, l, r)
+            if a == A - 1 and b == A + 1:
+                return lookup1(H1, r, l)
+            ans = []
+            if a + b < 2 * A and a < A + 1:
+                ans.append(avg1(lambda z: U(l + z, r)))
+            if a + b < 2 * A and b < A + 1:
+                ans.append(avg1(lambda z: U(l, r + z)))
+            return max(ans)
 
-    # Direct bit-for-bit scalar audit of build_gaps_outer at max_forget=7, C=5, r_max=6 (Outer ML1 N[5] at j==6)!
-    rng7 = np.random.default_rng(9415777)
-    cc7 = 4
-    U7 = {t: rng7.integers(-500, 500, size=(P[t], cc7), dtype=np.int16) for t in range(8)}
-    sc7 = GapScratch(7, 5, 6, cc7)
-    G7 = build_gaps_outer(
-        lambda ct: U7[ct], 7, 5, 6, cc7, mu32, D32, -500, 500, sc7,
-        lambda ct: U7[ct].reshape(4, -1, cc7)[::2], N,
-    )
-    for col in range(cc7):
-        U7_col = {t: U7[t][:, col] for t in range(8)}
-        cache7 = {}
-        for c in range(1, 6):
-            for _ in range(4):
-                xh = int(rng7.integers(0, P[c] // 2))
-                u_full = ((xh // P[c - 1]) * 2) * P[c - 1] + (xh % P[c - 1])
-                exp = _layer_g(c, u_full, 0, 0, 7, 6, U7_col, N, d_i, m_i, cache7)
-                got = int(G7[c][xh, col])
-                assert got == exp, f"Outer ML1 r_max=6 mismatch c={c} xh={xh} col={col}: {got} != {exp}"
-    del U7, sc7, G7
-    log("scalar_audit_outer passed (A=5, A=6, HP[5,6], Outer ML1 N[5] r_max=6)")
+        def make_Q(max_forget, r_max):
+            @lru_cache(None)
+            def Q(x, y, r):
+                if not x:
+                    return U(y, r)
+                rc = min(max_forget - len(x), r_max)
+                if len(y) < rc:
+                    return avg1(lambda z: Q(x, y + z, r))
+                best = max(U(x + y, r), Q(x[:-1], y, r) - m)
+                for j, ch in enumerate(y, 1):
+                    if link(x[-1], ch):
+                        in_b = int(N[j - 1][code(y[: j - 1])]) * d if j >= 6 else 0
+                        best = max(best, d + in_b - (j + 1) * m + Q(x[:-1], y[j:], r))
+                return best
+
+            return Q, Q.cache_clear
+
+        Q7, clr7 = make_Q(A, min(A - 1, CERT_CFG["r_max7_req"]))
+        Q6, clr6 = make_Q(A + 1, min(A, CERT_CFG["r_max6_req"]))
+        Q8, clr8 = make_Q(A - 1, A - 1)
+        C7 = min(CERT_CFG["C7_req"], A - 2)
+        C6 = min(CERT_CFG["C6_req"], A - 1)
+        C8 = min(CERT_CFG["C8_req"], A - 3, A - 1)
+        n_delL7 = min(A + 1, CERT_CFG["delL_max"])
+        n_delL6 = min(A + 2, CERT_CFG["delL_max"])
+        n_delR = min(A, CERT_CFG["delR_max"])
+        jR7 = tuple(j for j in CERT_CFG["j_R7"] if 0 <= j < A)
+        jL7 = tuple(j for j in CERT_CFG["j_L7"] if 1 <= j < A)
+        jR6 = tuple(j for j in CERT_CFG["j_R6"] if 0 <= j < A - 1)
+        jL6 = tuple(j for j in CERT_CFG["j_L6"] if 1 <= j < A + 1)
+        kB7 = tuple(k for k in CERT_CFG["keep_B7"] if 5 <= k <= A)
+        kBR7 = tuple(k for k in CERT_CFG["keep_BR7"] if 5 <= k <= A)
+        kB6 = tuple(k for k in CERT_CFG["keep_B6"] if 5 <= k <= A + 1)
+
+        @lru_cache(None)
+        def V87(l, r):
+            best = max(lookup0(H0, l[:pos] + l[pos + 1 :], r) - m for pos in range(n_delL7))
+            best = max(best, max(lookup1(H1, l, r[:pos] + r[pos + 1 :]) - m for pos in range(n_delR)))
+            for j in jR7:
+                if link(l[0], r[j]):
+                    hp = int(N[j][code(r[:j])]) * d if j >= 5 else 0
+                    best = max(best, d + hp - (j + 2) * m + U(l[1:], r[j + 1 :]))
+            for j in jL7:
+                if link(r[0], l[j]):
+                    hp = int(N[j][code(l[:j])]) * d if j >= 5 else 0
+                    best = max(best, d + hp - (j + 2) * m + U(l[j + 1 :], r[1:]))
+            for c in range(C7 + 1):
+                best = max(best, int(J_aud[A + 1 - c][code(l[c:])]) + Q7(l[:c], "", r))
+            for c in range(C8 + 1):
+                best = max(best, int(J_aud[A - c][code(r[c:])]) + Q8(r[:c], "", l))
+            for k in kB7:
+                best = max(best, int(N[k][code(l[:k])]) * d - k * m + U(l[k:], r))
+            for k in kBR7:
+                best = max(best, int(N[k][code(r[:k])]) * d - k * m + U(l, r[k:]))
+            return best
+
+        @lru_cache(None)
+        def V96(l, r):
+            best = max(lookup1(H1, l[:pos] + l[pos + 1 :], r) - m for pos in range(n_delL6))
+            for j in jR6:
+                if link(l[0], r[j]):
+                    hp = int(N[j][code(r[:j])]) * d if j >= 5 else 0
+                    best = max(best, d + hp - (j + 2) * m + U(l[1:], r[j + 1 :]))
+            for j in jL6:
+                if link(r[0], l[j]):
+                    hp = int(N[j][code(l[:j])]) * d if j >= 5 else 0
+                    best = max(best, d + hp - (j + 2) * m + U(l[j + 1 :], r[1:]))
+            for c in range(C6 + 1):
+                best = max(best, int(J_aud[A + 2 - c][code(l[c:])]) + Q6(l[:c], "", r))
+            for k in kB6:
+                best = max(best, int(N[k][code(l[:k])]) * d - k * m + U(l[k:], r))
+            return best
+
+        if full_enum:
+            for s in product(letters, repeat=2 * A):
+                l0, r0 = "".join(s[:A]), "".join(s[A:])
+                c0 = max(avg1(lambda z: V87(l0 + z, r0)), avg1(lambda z: V87(r0 + z, l0)))
+                assert lookup0(T0, l0, r0) == c0
+                l1, r1 = "".join(s[: A + 1]), "".join(s[A + 1 :])
+                c1 = max(avg1(lambda z: V96(l1 + z, r1)), avg1(lambda z: V87(l1, r1 + z)))
+                assert lookup1(T1, l1, r1) == c1
+        else:
+            rng = Random(89300 + A)
+            for idx_r in range(n_rand):
+                l0 = "".join(letters[rng.getrandbits(2)] for _ in range(A))
+                r0 = "".join(letters[rng.getrandbits(2)] for _ in range(A))
+                c0 = max(avg1(lambda z: V87(l0 + z, r0)), avg1(lambda z: V87(r0 + z, l0)))
+                assert lookup0(T0, l0, r0) == c0
+                l1 = "".join(letters[rng.getrandbits(2)] for _ in range(A + 1))
+                r1 = "".join(letters[rng.getrandbits(2)] for _ in range(A - 1))
+                c1 = max(avg1(lambda z: V96(l1 + z, r1)), avg1(lambda z: V87(l1, r1 + z)))
+                assert lookup1(T1, l1, r1) == c1
+                if idx_r % 2 == 1:
+                    U.cache_clear()
+                    V87.cache_clear()
+                    V96.cache_clear()
+                    clr7()
+                    clr6()
+                    clr8()
+        U.cache_clear()
+        V87.cache_clear()
+        V96.cache_clear()
+        clr7()
+        clr6()
+        clr8()
+        log("scalar_audit_2shape A=", A, "ok")
 
 
 def controls(N):
-    """Independent legality, Nussinov, ML1+ML3, outer hairpin HP[5,6], and 150 random 600-letter path controls."""
+    """Independent legality, Nussinov, ML1+ML3, B_R[5,6], delL/delR, G8, and 150 random 600-letter path controls."""
     from functools import lru_cache
     from random import Random
 
@@ -2090,12 +3270,11 @@ def controls(N):
         check(s, a, int(N[len(s)][code]))
         return a
 
-    rng = Random(9415357)
+    rng = Random(8932500)
     for k in range(K + 1):
         for _ in range(50):
             fold("".join(alphabet[rng.getrandbits(2)] for _ in range(k)))
 
-    # Gap pops up to c=10, t<=11 (including ML1 internal hairpin folding for j>=6)
     for c in range(1, 11):
         for t in range(1, min(K_GAP - c, R_GAP) + 1):
             for j in range(1, min(t, 8) + 1):
@@ -2109,7 +3288,7 @@ def controls(N):
                     assert c + 4 + j - (c - 1) >= 6
                     assert len(s[c + 5 + j :]) == t - j
 
-    # Explicit outer hairpin HP[5,6] (both L[0]-R[j] and R[0]-L[j]) + ML1 + ML3 + delL[0..7]
+    # Explicit two-shape moves: delL, delR, B_L[5,7], B_R[5,6], G8, ML1, ML3 in both orientations
     for reverse in (False, True):
         s_raw = "CAAAG" + "AGCU" + "CAAAG" + "GAUCG" + "ACGU" * 35 + "UGCA" + "CAAAG" + "A"
         s = s_raw[::-1] if reverse else s_raw
@@ -2143,22 +3322,10 @@ def controls(N):
                 link(live[c - 1], live[c + j - 1])
                 del live[c - 1 : c + j]
 
-        # Outer hairpin on L[0:5] outside (L[5], R[0]) and on R[0:5] outside (L[0], R[5])
-        for j_hp in (5, 6):
-            if s[live[j_hp]] + s[live[-1]] in legal:
-                remove(0, j_hp)
-                link(live[0], live[-1])
-                live.pop(-1)
-                live.pop(0)
-                break
-        for j_hp in (5, 6):
-            if s[live[0]] + s[live[-1 - j_hp]] in legal:
-                remove(len(live) - j_hp, j_hp)
-                link(live[0], live[-1])
-                live.pop(-1)
-                live.pop(0)
-                break
-        live.pop(7)  # delL pos=7
+        live.pop(2)  # delL
+        live.pop(-2)  # delR
+        remove(0, 5)  # B_L[5]
+        remove(len(live) - 6, 6)  # B_R[6]
         remove(2, 5)
         remove(2, 5)  # ML3
         for j_p in range(1, 8):
@@ -2167,7 +3334,7 @@ def controls(N):
                 break
         check(s, arcs, reward)
 
-    # 150 random 600-letter executions combining all single-shape + K=13 moves (including HP[5,6], Outer ML1, ML3, delL[0..7])
+    # 150 random 600-letter executions combining all two-shape + K=13 moves
     for _ in range(150):
         s = "".join(alphabet[rng.getrandbits(2)] for _ in range(600))
         live = list(range(len(s)))
@@ -2176,36 +3343,36 @@ def controls(N):
         while len(live) > 70:
             if rng.getrandbits(1):
                 live.reverse()
-            act = rng.randrange(5)
+            act = rng.randrange(6)
             if act == 0:
                 if rng.getrandbits(1):
-                    j_p = rng.choice((0, 1, 2, 3, 5))
+                    j_p = rng.randrange(4)
                     if s[live[0]] + s[live[-1 - j_p]] in legal:
-                        if j_p >= 5:
-                            remove(len(live) - j_p, j_p)
-                        else:
+                        if j_p:
                             del live[len(live) - j_p :]
                         link(live[0], live[-1])
                         live.pop(-1)
                         live.pop(0)
                     else:
-                        live.pop(rng.randrange(8))
+                        live.pop(rng.randrange(3))
                 else:
-                    j_p = rng.choice((1, 2, 3, 5, 6))
+                    j_p = rng.randrange(1, 4)
                     if s[live[-1]] + s[live[j_p]] in legal:
-                        if j_p >= 5:
-                            remove(0, j_p)
-                        else:
-                            del live[:j_p]
+                        del live[:j_p]
                         link(live[0], live[-1])
                         live.pop(-1)
                         live.pop(0)
                     else:
-                        live.pop(rng.randrange(8))
+                        live.pop(rng.randrange(3))
             elif act == 1:
-                live.pop(rng.randrange(8))  # delL[0..7]
+                live.pop(rng.randrange(3))  # delL[0..2]
             elif act == 2:
-                remove(0, rng.choice((5, 7)))  # B[5], B[7]
+                live.pop(-1 - rng.randrange(2))  # delR[0..1]
+            elif act == 3:
+                remove(0, rng.choice((5, 7)))  # B_L[5,7]
+            elif act == 4:
+                kr = rng.choice((5, 6))
+                remove(len(live) - kr, kr)  # B_R[5,6]
             else:
                 c = rng.randrange(11)
                 remove(c, rng.randrange(5, 14))
@@ -2229,10 +3396,20 @@ def controls(N):
     for p in sorted(legal):
         assert not fold(p[0] + "AA" + p[1])
         assert fold(p[0] + "AAA" + p[1])
-    log("controls passed (N[0..13], HP[5,6], ML1+ML3, 150 random 600-letter paths)")
+    log("controls passed (N[0..13], B_R[5,6], delL/delR, ML1+ML3, 150 random 600-letter paths)")
+
+
+def read_bound():
+    b, f = 12, 0
+    for k, batches in LOCAL_SCHED:
+        f = 97 if f == 0 else 74 + f + b
+        b += batches * (k - 1 + f)
+    return b + 64
 
 
 def main():
+    assert read_bound() == 169014154455573855948
+    assert 2500 * int(mu) > 893 * int(D) > 0
     assert int(np.int32(-5) >> np.int32(2)) == -2
     d_i, m_i = int(D), int(mu)
     D16 = np.int16(d_i)
@@ -2243,14 +3420,14 @@ def main():
     assert int(N[13].sum()) == 209770788
     assert int(N[13].max()) == 5
     assert int(N[13].max()) * d_i <= 32767 and K * m_i <= 32767
-    log("N[0..13] ready, RSS not measured=", 0)
+    log("N[0..13] ready")
 
     controls(N)
     audit_closed_gap_engine(N, mu, D)
-    scalar_audit_outer(N, mu, D)
+    scalar_audit_2shape(N, mu, D)
     gc.collect()
 
-    # ---- PHASE 1: K=13 LOCAL STOPPED-FOLD ENGINE ----
+    # ---- PHASE 1: K=13 MULTILOOP LOCAL STOPPED-FOLD ENGINE (nb=64 Strided-GS) ----
     J = {}
     for k in range(K, 0, -1):
         z = N[k].astype(np.int16)
@@ -2270,96 +3447,120 @@ def main():
         Fp = Fs if idx < len(LOCAL_SCHED) else None
         w15_use = W15_TOP_PAIRS if ke == 15 else W15_SUB_PAIRS
         w14_use = W14_TOP_PAIRS if ke <= 15 else W14_SUB_PAIRS
-        # Live zero-RAM scalar audit on K_ext=14 (p01), K_ext=15 (p02), and K_ext=16 (p04)!
         ab = 5 if idx in (1, 2, 4) else None
         J = extend_j13_vec8_gs(
             N, J, Fr, ke, mu, D,
             w16_pairs=W16_PAIRS, w15_pairs=w15_use, w14_pairs=w14_use,
-            n_batches=nb, n_rblk=8, audit_batch=ab,
+            n_batches=nb, n_rblk=2, audit_batch=ab,
         )
         del Fr
         log(
-            "local p", idx, "K_ext=", ke,
+            "local p", idx, "K_ext=", ke, "nb=", nb,
             "J4_sum=", int(J[4].sum()),
             "max6=", int(J[6].max()),
-            "RSS_not_measured=", 0,
         )
 
-    # Free all large K=13 tables before outer (7, 7) phase
+    # Free all large K>=10 tables before outer two-shape phase
     del Fp
     del N[9:]
     for k in range(10, K + 1):
         del J[k]
     gc.collect()
-    log("local done, freed K>=10, RSS_not_measured=", 0)
+    log("local done, freed K>=10")
 
-    # ---- PHASE 2: PURE SINGLE-SHAPE (7, 7) OUTER BELLMAN ENGINE ----
-    H5 = np.zeros((P[5] // 2 + 1, P[5] // 2), np.int16)
+    # ---- PHASE 2: ZERO-MMAP TWO-SHAPE {(7, 7), (8, 6)} OUTER BELLMAN ENGINE ----
+    H0 = np.zeros((P[5] // 2 + 1, P[5] // 2), np.int16)
     for _ in range(6):
-        H5 = sweep_1shape(
-            H5, 5, mu, D, N, J,
-            C_req=3, r_max=5, j_R=(0, 1, 2), j_L=(1, 2), delL_max=4, keep_B=(5,),
+        H0 = sweep_1shape_turbo(
+            H0, 5, mu, D, N, J,
+            C_req=3, r_max=5, j_R=(0, 1, 2, 3), j_L=(1, 2, 3), delL_max=6, keep_B=(5,),
         )
-    H6 = lift_symH(H5, 5)
-    del H5
+    H0 = lift_symH(H0, 5)
     for _ in range(7):
-        H6 = sweep_1shape(
-            H6, 6, mu, D, N, J,
-            C_req=5, r_max=5, j_R=(0, 1, 2, 3, 5), j_L=(1, 2, 3, 5, 6), delL_max=7, keep_B=(5, 7),
+        H0 = sweep_1shape_turbo(
+            H0, 6, mu, D, N, J,
+            C_req=4, r_max=6, j_R=(0, 1, 2, 3, 5), j_L=(1, 2, 3, 5), delL_max=6, keep_B=(5, 6),
         )
-    H13 = sweep_1shape(
-        H6, 6, mu, D, N, J,
-        C_req=4, r_max=6, j_R=(0, 1, 2, 3), j_L=(1, 2, 3), delL_max=6, keep_B=(5, 7), grow=True,
+    H13 = sweep_1shape_turbo(
+        H0, 6, mu, D, N, J,
+        C_req=4, r_max=6, j_R=(0, 1, 2, 3, 5), j_L=(1, 2, 3, 5), delL_max=6, keep_B=(5, 6), grow=True,
     )
-    H = lift_add_symH(H6, H13)
-    del H6, H13
-    T_buf = np.empty_like(H)
-    log("outer init A=7 ready, RSS_not_measured=", 0)
+    H0 = lift_add_symH(H0, H13)
+    # Add an integer constant before producing both shape tables.
+    # All outer policies return to exactly one terminal shape.
+    offset = 1500
+    assert int(H0.max()) + offset <= 32767
+    H0 += np.int16(offset)
+    del H13
+    T0_buf = np.empty_like(H0)
+    for _ in range(9):
+        T1s = sweep_1shape_turbo(
+            H0, 7, mu, D, N, J,
+            C_req=4, r_max=5, j_R=(0, 1, 2), j_L=(1, 2), delL_max=2, keep_B=(5,),
+            row_chunk=256, T0_buf=T0_buf,
+        )
+        H0, T0_buf = T1s, H0
+        del T1s
+    T1s, H1 = sweep_1shape_turbo(
+        H0, 7, mu, D, N, J,
+        C_req=5, r_max=6, j_R=(0, 1, 2, 3), j_L=(1, 2), delL_max=3, keep_B=(5, 7),
+        row_chunk=256, extract_H1=True, T0_buf=T0_buf,
+    )
+    H0, T0_buf = T1s, H0
+    del T1s
+    gc.collect()
+    log("outer 2-shape init ready")
 
-    N_FAST = 5
     certified = False
     vm0 = -1
+    vm1 = -1
+    vs0 = 0
+    vs1 = 0
     cert_sw = 0
-    for sw in range(1, 28):
-        is_fast = sw <= N_FAST
-        if not is_fast:
-            H.flags.writeable = False
-            T = sweep_1shape(
-                H, 7, mu, D, N, J,
-                C_req=4, r_max=5, j_R=(0, 1, 2, 3), j_L=(1, 2, 3),
-                delL_max=4, keep_B=(5, 7), col_chunk=256, row_chunk=4096, T0_buf=T_buf,
+    for sw in range(1, 14):
+        do_cert = sw >= 9
+        if do_cert:
+            assert not np.shares_memory(H0, H1)
+            assert not np.shares_memory(H0, T0_buf)
+            assert not np.shares_memory(H1, T0_buf)
+            H0.flags.writeable = False
+            H1.flags.writeable = False
+            T0, _, m0, s0, m1, s1 = sweep_2shape_zm(
+                H0, H1, 7, mu, D, N, J, verify=True, T0_buf=T0_buf, **CERT_CFG,
             )
-        else:
-            T = sweep_1shape(
-                H, 7, mu, D, N, J,
-                C_req=3, r_max=4, j_R=(0, 1), j_L=(1,),
-                delL_max=2, keep_B=(5, 7), col_chunk=256, row_chunk=4096, T0_buf=T_buf,
+            log(
+                "outer sw", sw, "CERT",
+                "m0=", m0, "s0=", s0,
+                "m1=", m1, "s1=", s1,
+                "range0=", (int(H0.min()), int(H0.max())),
+                "range1=", (int(H1.min()), int(H1.max())),
             )
-        m0, s_diff = min_diff_chunked(T, H)
-        log(
-            "outer sw", sw, "FAST" if is_fast else "CERT",
-            "min=", m0, "sum=", s_diff,
-            "range=", (int(H.min()), int(H.max())),
-            "RSS_not_measured=", 0,
+            if m0 >= 0 and m1 >= 0:
+                assert not H0.flags.writeable and not H1.flags.writeable
+                vm0, vm1, vs0, vs1, cert_sw = m0, m1, s0, s1, sw
+                certified = True
+                break
+            H0.flags.writeable = True
+            H1.flags.writeable = True
+        T0, H1, m0, s0, m1, s1 = sweep_2shape_zm(
+            H0, H1, 7, mu, D, N, J, verify=False, T0_buf=T0_buf, **CERT_CFG,
         )
-        if not is_fast and m0 >= 0:
-            assert not H.flags.writeable
-            vm0 = m0
-            cert_sw = sw
-            certified = True
-            break
-        if not is_fast:
-            H.flags.writeable = True
-        H, T_buf = T, H
+        log(
+            "outer sw", sw, "GS",
+            "m0=", m0, "s0=", s0,
+            "m1=", m1, "s1=", s1,
+        )
+        H0, T0_buf = T0, H0
+        del T0
 
     if not certified:
         raise ArithmeticError()
-    assert not H.flags.writeable and vm0 >= 0
+    assert not H0.flags.writeable and not H1.flags.writeable and vm0 >= 0 and vm1 >= 0
     log(
-        "CERTIFIED read-only Jacobi sw=", cert_sw,
-        "vm0=", vm0,
+        "CERTIFIED read-only 2-shape Jacobi sw=", cert_sw,
+        "vm0=", vm0, "vs0=", vs0,
+        "vm1=", vm1, "vs1=", vs1,
         "cpu_ms=", time.process_time_ns() // 1000000,
-        "peak_not_measured=", 0,
     )
     print(json.dumps({"interval": [str(Fraction(int(mu), int(D))), "1/2"]}))
 
